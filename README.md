@@ -789,6 +789,29 @@ same way, for example `{"API_BASE_URL": "PROD_API_BASE_URL"}`. Variable values a
 not secret, so keep sensitive values in `secret_env`. A target can come from only
 one of the runtime env, the session env, `secret_env`, and `variable_env`.
 
+## Workspace variables
+
+`workspace.variables` manages workspace variables: plain-text configuration for Luxor CI jobs
+(`${{ vars.NAME }}`) and sandboxes. It shares the client, authentication, and workspace scope with
+`workspace.secrets`, and `AsyncWorkspaceClient` has the same methods:
+
+```python
+variable = workspace.variables.create(
+    "API_URL", "https://api.acme.dev",
+    repository="acme/web",
+    description="Staging API",
+)
+workspace.variables.update(variable.id, value="https://api.acme.com")
+```
+
+`create`, `update`, `get`, `list`, and `delete` return the value, a `str` of up to 64 KiB that can be
+empty or multiline, so keep credentials in secrets. `update`, `get`, and `delete` take the ID that
+`create` and `list` return; a name cannot change. `update` changes only what you pass, at least one of
+`value`, `description`, `availability`, or `repository`; `description=""` clears it. There are no versions or request
+IDs: the last write wins, and a deleted variable cannot be restored. `repository`, `availability`, and
+`list_repositories` work as they do for secrets. `WorkspaceVariableError.code` preserves the gRPC status,
+for example `grpc.StatusCode.ALREADY_EXISTS` when the name is taken.
+
 ## Runtime secret files
 
 Put `secrets://API_TOKEN` in any text file, regardless of filename or extension. Built templates capture unresolved source text from the guest image; direct launches supply content read on the caller. Values resolve from the launching workspace before managed startup.

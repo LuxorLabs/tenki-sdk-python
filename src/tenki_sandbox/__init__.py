@@ -314,6 +314,10 @@ __all__ += [
     "SecretVersionPage",
 ]
 
+from .workspace_variables import VariableAvailability, VariablePage, WorkspaceVariable, WorkspaceVariableError
+
+__all__ += ["WorkspaceVariableError", "WorkspaceVariable", "VariablePage", "VariableAvailability"]
+
 
 
 from .secret_policies import SecretRequestRule, WorkspaceSecretPolicy, SecretPolicyPage
