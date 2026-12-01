@@ -849,6 +849,7 @@ class Sandbox:
             raise map_rpc_error(err) from err
 
     def pause(self) -> None:
+        """Pause the sandbox. Its paused state is deleted, even for sticky sandboxes, at info.pause_expires_at; take a snapshot while it runs to keep it longer."""
         self._pause(async_=False)
 
     def pause_async(self) -> None:

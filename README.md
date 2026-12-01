@@ -541,6 +541,14 @@ sb = client.create(
   rejected with `InvalidArgument`.
 - `max_duration` caps total lifetime; `sb.extend(seconds)` pushes the deadline
   (`sb.info.timeout_at`) while running.
+- Without `max_duration`, a session times out 30 minutes after creation;
+  activity does not extend it. `max_duration` at create, or
+  `update(sticky=False, max_duration=...)`, is capped at 24 hours and returns
+  `MAX_DURATION_CAPPED`. One `sb.extend()` call adds at most 24 hours; a longer
+  request is truncated without a warning. `sb.extend()` can be called
+  repeatedly; total lifetime is not capped.
+- At timeout, a used session is paused and kept for its pause retention; a
+  never-used or tailnet-attached session is terminated.
 - `sticky=True` runs the session until it is terminated, for keep-warm use
   cases. It discards `max_duration`. Manual pause and resume do not clear
   sticky.
