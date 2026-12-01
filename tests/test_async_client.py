@@ -12,6 +12,7 @@ from tenki_sandbox import (
     CommandTimeoutError,
     EgressHttpRule,
     InvalidAuthTokenError,
+    InvalidStateError,
     MissingAuthTokenError,
     PauseFailedError,
     PauseWaitCancelledError,
@@ -21,6 +22,8 @@ from tenki_sandbox import (
     SandboxError,
     SandboxWarningCode,
     SandboxWarningNotification,
+    SessionTerminatedError,
+    UnavailableError,
     WaitReadyFailedError,
 )
 from tenki_sandbox._pb import pb
@@ -28,6 +31,7 @@ from tenki_sandbox.aio.data_plane import _AsyncDataPlaneEndpointHints
 from tenki_sandbox.models import VolumeMount
 
 from _async_fakes import FakeControlRPC, FakeRPCError, session
+from _async_fakes import session as fake_session
 from tenki_sandbox.errors import PermissionDeniedError, SandboxError, SnapshotNotFoundError
 
 
@@ -473,6 +477,27 @@ async def test_async_create_terminal_wait_failure_is_not_wrapped():
         )
 
     assert not isinstance(exc_info.value, WaitReadyFailedError)
+    assert isinstance(exc_info.value, SessionTerminatedError)
+
+
+@pytest.mark.parametrize("path", ["stream", "poll", "paused"])
+async def test_async_terminal_state_waits_raise_session_terminated_error(path):
+    rpc = FakeControlRPC()
+    rpc.wait_states = [pb.SESSION_STATE_TERMINATING]
+    rpc.wait_unimplemented = path == "poll"
+    rpc.get_states = [pb.SESSION_STATE_TERMINATED]
+    sandbox = await AsyncClient(rpc=rpc).create(workspace_id="ws-1", wait=False)
+
+    with pytest.raises(SessionTerminatedError) as exc_info:
+        if path == "paused":
+            await sandbox.wait_paused(timeout=1)
+        else:
+            await sandbox.wait_ready(timeout=1)
+
+    state = "TERMINATING" if path == "stream" else "TERMINATED"
+    assert str(exc_info.value) == f"sandbox entered terminal state: {state}"
+    assert isinstance(exc_info.value, RuntimeError)
+    assert exc_info.value.retryable is True
 
 
 async def test_async_create_skips_wait_stream_when_already_running():
@@ -668,6 +693,181 @@ async def test_async_wait_paused_raises_when_pause_rolls_back():
 
     with pytest.raises(PauseFailedError):
         await sandbox.wait_paused(timeout=5)
+
+
+async def _no_sleep(_duration):
+    return None
+
+
+async def test_async_pause_skips_polling_when_host_pauses_synchronously():
+    rpc = FakeControlRPC()
+    sandbox = await AsyncClient(rpc=rpc).create(workspace_id="ws-1", wait=False)
+
+    async def pause_session(req):
+        rpc._record("pause_session", req)
+        return pb.PauseSessionResponse(session=fake_session(pb.SESSION_STATE_PAUSED))
+
+    rpc.pause_session = pause_session
+    await sandbox.pause()
+
+    assert sandbox.state == "PAUSED"
+    assert getattr(rpc.requests["pause_session"][-1], "async") is True
+    assert "get_session" not in rpc.requests
+
+
+async def test_async_pause_polls_until_paused(monkeypatch):
+    rpc = FakeControlRPC()
+    rpc.get_states = [pb.SESSION_STATE_PAUSING, pb.SESSION_STATE_PAUSED]
+    sandbox = await AsyncClient(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    monkeypatch.setattr("tenki_sandbox.aio.sandbox.asyncio.sleep", _no_sleep)
+
+    await sandbox.pause()
+
+    assert sandbox.state == "PAUSED"
+    assert len(rpc.requests["pause_session"]) == 1
+    assert len(rpc.requests["get_session"]) == 2
+
+
+async def test_async_pause_surfaces_rollback_as_pause_failed(monkeypatch):
+    rpc = FakeControlRPC()
+    rpc.get_states = [pb.SESSION_STATE_PAUSING, pb.SESSION_STATE_RUNNING]
+    sandbox = await AsyncClient(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    monkeypatch.setattr("tenki_sandbox.aio.sandbox.asyncio.sleep", _no_sleep)
+
+    with pytest.raises(PauseFailedError):
+        await sandbox.pause()
+
+
+def _flaky_async_get_session(rpc, first_error):
+    get_session = rpc.get_session
+    calls = []
+
+    async def get_session_through_gateway(req):
+        calls.append(req)
+        if len(calls) == 1:
+            raise first_error
+        return await get_session(req)
+
+    rpc.get_session = get_session_through_gateway
+    return calls
+
+
+async def test_async_pause_keeps_polling_through_an_unavailable_poll(monkeypatch):
+    rpc = FakeControlRPC()
+    rpc.get_states = [pb.SESSION_STATE_PAUSED]
+    calls = _flaky_async_get_session(
+        rpc, FakeRPCError("UNAVAILABLE", "HTTP status 503 Service Unavailable")
+    )
+    sandbox = await AsyncClient(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    monkeypatch.setattr("tenki_sandbox.aio.sandbox.asyncio.sleep", _no_sleep)
+
+    await sandbox.pause()
+
+    assert sandbox.state == "PAUSED"
+    assert len(calls) == 2
+
+
+async def test_async_wait_paused_fails_fast_on_other_poll_errors(monkeypatch):
+    rpc = FakeControlRPC()
+    calls = _flaky_async_get_session(rpc, FakeRPCError("PERMISSION_DENIED", "denied"))
+    sandbox = await AsyncClient(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    monkeypatch.setattr("tenki_sandbox.aio.sandbox.asyncio.sleep", _no_sleep)
+
+    with pytest.raises(PermissionDeniedError, match="denied"):
+        await sandbox.wait_paused(timeout=5)
+
+    assert len(calls) == 1
+
+
+def _script_async_resume(rpc, outcomes):
+    async def resume_session(req):
+        rpc._record("resume_session", req)
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return pb.ResumeSessionResponse(session=fake_session(outcome))
+
+    rpc.resume_session = resume_session
+
+
+def _fake_async_resume_clock(monkeypatch):
+    from types import SimpleNamespace
+    import tenki_sandbox.aio.sandbox as module
+
+    now = [0.0]
+    sleeps = []
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr("tenki_sandbox.aio.sandbox.asyncio.sleep", sleep)
+    return sleeps
+
+
+class _ClosableDataPlane:
+    closed = False
+
+    async def close(self):
+        self.closed = True
+
+
+async def test_async_resume_retries_unavailable_with_backoff(monkeypatch):
+    rpc = FakeControlRPC()
+    sandbox = await AsyncClient(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    torn_down = "paused source is still being torn down, retry shortly"
+    _script_async_resume(
+        rpc,
+        [
+            FakeRPCError("UNAVAILABLE", torn_down),
+            FakeRPCError("UNAVAILABLE", torn_down),
+            pb.SESSION_STATE_RUNNING,
+        ],
+    )
+    sleeps = _fake_async_resume_clock(monkeypatch)
+    data_plane = _ClosableDataPlane()
+    sandbox._data_plane_rpc = data_plane
+
+    await sandbox.resume()
+
+    assert sandbox.state == "RUNNING"
+    assert len(rpc.requests["resume_session"]) == 3
+    assert sleeps == [1.0, 2.0]
+    assert data_plane.closed is True
+    assert sandbox._data_plane_rpc is None
+
+
+async def test_async_resume_raises_last_unavailable_after_budget(monkeypatch):
+    rpc = FakeControlRPC()
+    sandbox = await AsyncClient(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    _script_async_resume(
+        rpc, [FakeRPCError("UNAVAILABLE", f"torn down #{n}") for n in range(100)]
+    )
+    sleeps = _fake_async_resume_clock(monkeypatch)
+
+    with pytest.raises(UnavailableError) as exc_info:
+        await sandbox.resume()
+
+    attempts = len(rpc.requests["resume_session"])
+    assert str(exc_info.value) == f"torn down #{attempts - 1}"
+    assert exc_info.value.retryable is True
+    assert sleeps[:5] == [1.0, 2.0, 4.0, 5.0, 5.0]
+    assert max(sleeps) == 5.0
+    assert sum(sleeps) == 60.0
+
+
+async def test_async_resume_raises_non_retryable_errors_immediately(monkeypatch):
+    rpc = FakeControlRPC()
+    sandbox = await AsyncClient(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    _script_async_resume(rpc, [FakeRPCError("PERMISSION_DENIED", "denied")])
+    sleeps = _fake_async_resume_clock(monkeypatch)
+
+    with pytest.raises(PermissionDeniedError, match="denied"):
+        await sandbox.resume()
+
+    assert len(rpc.requests["resume_session"]) == 1
+    assert sleeps == []
 
 
 async def test_async_wait_resumed_reaches_running(monkeypatch):
@@ -1006,10 +1206,12 @@ async def test_async_pause_and_resume_reset_data_plane_fields():
     sandbox._data_plane_credentials = AsyncDataPlaneCredentialManager(sandbox)
     sandbox._data_plane_verified = True
 
+    rpc.get_states = [pb.SESSION_STATE_PAUSED]
     await sandbox.pause()
 
     assert sandbox.state == "PAUSED"
-    assert getattr(rpc.requests["pause_session"][-1], "async") is False
+    assert getattr(rpc.requests["pause_session"][-1], "async") is True
+    assert len(rpc.requests["get_session"]) == 1
     assert paused_dp.closed is True
     assert sandbox._data_plane_rpc is None
     assert sandbox._data_plane_credentials is None
@@ -1362,3 +1564,30 @@ def test_async_client_enables_http2_keepalive():
     assert client._rpc._channel_options == CHANNEL_OPTIONS
     assert set(KEEPALIVE_CHANNEL_OPTIONS) <= set(CHANNEL_OPTIONS)
     assert dict(KEEPALIVE_CHANNEL_OPTIONS)["grpc.keepalive_time_ms"] == 30_000
+
+
+@pytest.mark.parametrize("code", ["UNAVAILABLE", "NOT_FOUND"])
+async def test_async_wait_resumed_tolerates_transient_poll_failure(monkeypatch, code):
+    rpc = FakeControlRPC()
+    rpc.get_states = [pb.SESSION_STATE_RESUMING, pb.SESSION_STATE_RUNNING]
+    sandbox = await AsyncClient(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    calls = _flaky_async_get_session(rpc, FakeRPCError(code, "transient"))
+    monkeypatch.setattr("tenki_sandbox.aio.sandbox.asyncio.sleep", _no_sleep)
+
+    await sandbox.wait_resumed(timeout=5)
+
+    assert sandbox.state == "RUNNING"
+    assert len(calls) == 3
+
+
+async def test_async_resume_does_not_retry_ssh_unavailable(monkeypatch):
+    from tenki_sandbox.errors import SSHUnavailableError
+
+    rpc = FakeControlRPC()
+    sandbox = await AsyncClient(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    _script_async_resume(rpc, [FakeRPCError("UNAVAILABLE", "ssh gateway unavailable")])
+    sleeps = _fake_async_resume_clock(monkeypatch)
+    with pytest.raises(SSHUnavailableError):
+        await sandbox.resume()
+    assert len(rpc.requests["resume_session"]) == 1
+    assert sleeps == []

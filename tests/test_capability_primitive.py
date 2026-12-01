@@ -90,7 +90,7 @@ async def test_async_tunnel_names_its_primitive(detail, error):
 )
 def test_run_names_its_primitive(reason, error):
     with pytest.raises(error) as excinfo:
-        _command_result_from_exit(pb.RunExit(reason=reason), ["true"], b"", b"")
+        _command_result_from_exit(pb.RunExit(reason=reason), ["true"], b"", b"", stdout_truncated=False, stderr_truncated=False)
     assert excinfo.value.primitive == "run"
 
 

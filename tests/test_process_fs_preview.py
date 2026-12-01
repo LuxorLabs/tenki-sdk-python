@@ -169,6 +169,119 @@ def test_exec_without_input_closes_stdin():
     assert rpc.followups == ["stdin_close"]
 
 
+def test_exec_max_output_bytes_caps_each_stream_and_keeps_reading():
+    rpc = ChunkedOutputRPC()
+    sandbox = create_test_sandbox(rpc)
+
+    result = sandbox.exec("noisy", max_output_bytes=7)
+
+    # Exit arrives after the dropped output, so the stream was read to the end.
+    assert result.ok
+    assert result.stdout == b"abcdefg"
+    assert result.stdout_truncated is True
+    assert result.stderr == b"1234567"
+    assert result.stderr_truncated is False
+
+
+@pytest.mark.parametrize("max_output_bytes", [None, 0])
+def test_exec_without_output_cap_keeps_everything(max_output_bytes):
+    rpc = ChunkedOutputRPC()
+    sandbox = create_test_sandbox(rpc)
+
+    result = sandbox.exec("noisy", max_output_bytes=max_output_bytes)
+
+    assert result.stdout == b"abcdefghijkl"
+    assert result.stderr == b"1234567"
+    assert result.stdout_truncated is False
+    assert result.stderr_truncated is False
+
+
+@pytest.mark.parametrize("max_output_bytes", [None, 7])
+def test_exec_drops_the_live_output_it_never_reads(monkeypatch, max_output_bytes):
+    sandbox = create_test_sandbox(ChunkedOutputRPC())
+    started = []
+    start = sandbox.start
+
+    def capture_start(*args, **kwargs):
+        started.append(start(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(sandbox, "start", capture_start)
+
+    result = sandbox.exec("noisy", max_output_bytes=max_output_bytes)
+
+    assert result.stdout.startswith(b"abcdefg")
+    assert list(started[0].stdout) == []
+    assert list(started[0].stderr) == []
+
+
+@pytest.mark.parametrize("max_output_bytes", [-1, 1.5, True])
+def test_exec_rejects_invalid_max_output_bytes_before_running(max_output_bytes):
+    rpc = ChunkedOutputRPC()
+    sandbox = create_test_sandbox(rpc)
+
+    with pytest.raises(errors.InvalidArgumentError, match="max_output_bytes"):
+        sandbox.exec("noisy", max_output_bytes=max_output_bytes)
+
+    assert rpc.run_starts == []
+
+
+@pytest.mark.parametrize(
+    ("stream_only", "max_bytes", "chunks", "streamed", "retained", "truncated"),
+    [
+        pytest.param(
+            False, 5, [b"abc", b"defg", b"hij"], [b"abc", b"defg", b"hij"], b"abcde", True,
+            id="streams-beyond-cap-and-retains-within-cap",
+        ),
+        pytest.param(
+            False, 7, [b"abc", b"defg"], [b"abc", b"defg"], b"abcdefg", False,
+            id="exactly-at-cap",
+        ),
+        pytest.param(
+            False, 20, [b"abc", b"", b"defg"], [b"abc", b"defg"], b"abcdefg", False,
+            id="under-cap-skips-empty-chunks",
+        ),
+        pytest.param(
+            False, None, [b"abc", b"defg"], [b"abc", b"defg"], b"abcdefg", False,
+            id="uncapped",
+        ),
+        pytest.param(
+            True, 3, [b"abcdef", b"ghi"], [b"abcdef", b"ghi"], b"", False,
+            id="stream-only-retains-nothing",
+        ),
+    ],
+)
+def test_process_stream_streams_every_chunk_and_caps_only_retained_bytes(
+    stream_only, max_bytes, chunks, streamed, retained, truncated
+):
+    from tenki_sandbox.process import ProcessStream
+
+    stream = ProcessStream(stream_only=stream_only, max_bytes=max_bytes)
+    for chunk in chunks:
+        stream.push(chunk)
+    stream.close()
+
+    assert list(stream) == streamed
+    assert stream.read() == retained
+    assert stream._truncated is truncated
+
+
+def test_start_max_output_bytes_streams_every_chunk_and_caps_result():
+    rpc = ChunkedOutputRPC()
+    sandbox = create_test_sandbox(rpc)
+
+    proc = sandbox.start("noisy", max_output_bytes=7)
+    proc.close_stdin()
+
+    assert b"".join(proc.stdout) == b"abcdefghijkl"
+    assert b"".join(proc.stderr) == b"1234567"
+    result = proc.wait()
+    assert result.stdout == b"abcdefg"
+    assert result.stdout_truncated is True
+    assert result.stderr == b"1234567"
+    assert result.stderr_truncated is False
+
+
 def test_signal_after_close_stdin_still_sends_signal():
     rpc = SignalAfterCloseRPC()
     sandbox = create_test_sandbox(rpc)
@@ -419,6 +532,19 @@ class RunRpcError(grpc.RpcError):
         return self._details
 
 
+class ChunkedOutputRPC(FakeRPC):
+    def run(self, requests):
+        first = next(requests)
+        self.run_starts.append(first.start)
+        yield pb.RunResponse(started=pb.RunStarted(pid=42))
+        yield pb.RunResponse(stdout=b"abcd")
+        yield pb.RunResponse(stderr=b"12")
+        yield pb.RunResponse(stdout=b"efgh")
+        yield pb.RunResponse(stderr=b"34567")
+        yield pb.RunResponse(stdout=b"ijkl")
+        yield pb.RunResponse(exit=pb.RunExit(exit_code=0, duration_ms=12, reason="exit"))
+
+
 class CwdErrorRPC(FakeRPC):
     def __init__(self, errors_by_cwd):
         super().__init__()
@@ -608,3 +734,14 @@ def test_list_exposed_ports_carries_wildcard_fields():
     assert wildcard.wildcard_status == "READY"
     assert flat.wildcard is False
     assert flat.wildcard_status == "UNSPECIFIED"
+
+
+@pytest.mark.parametrize("cap", [True, 1.5, -1])
+def test_process_rejects_invalid_output_cap_before_start(cap):
+    from tenki_sandbox.process import Process
+
+    with pytest.raises(errors.InvalidArgumentError):
+        Process(None, "session", ["true"], max_output_bytes=cap)
+    sandbox = create_test_sandbox(FakeRPC())
+    with pytest.raises(errors.InvalidArgumentError):
+        sandbox.start("true", max_output_bytes=cap)

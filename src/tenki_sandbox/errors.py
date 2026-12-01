@@ -83,8 +83,20 @@ class SessionTerminatedError(SandboxError):
         self.termination_cause = termination_cause
 
 
+class _SessionTerminalStateError(SessionTerminatedError, RuntimeError):
+    """A wait observed a terminal state; also a RuntimeError for older callers."""
+
+
 class InvalidStateError(SandboxError):
     pass
+
+
+class InvalidArgumentError(SandboxError, ValueError):
+    pass
+
+
+class UnavailableError(SandboxError):
+    retryable = True
 
 
 class CommandTimeoutError(SandboxError):
@@ -604,6 +616,9 @@ def map_rpc_error(err: Exception) -> SandboxError:
         if "template" in msg:
             return TemplateExistsError(details)
         return SandboxError(details)
+    # A GOAWAY-cut stream surfaces as an InvalidArgument "protocol error: incomplete envelope"; keep it untyped.
+    if code_name == "INVALID_ARGUMENT" and "protocol error" not in msg:
+        return InvalidArgumentError(details)
     if code_name == "DEADLINE_EXCEEDED":
         return CommandTimeoutError(details)
     if code_name == "RESOURCE_EXHAUSTED":
@@ -658,9 +673,11 @@ def map_rpc_error(err: Exception) -> SandboxError:
     if code_name == "ABORTED" and msg.startswith("resume failed"):
         return ResumeFailedError(details)
     if code_name == "UNAVAILABLE":
-        mapped = SSHUnavailableError(details) if "ssh" in msg else SandboxError(details)
-        mapped.retryable = True
-        return mapped
+        if "ssh" in msg:
+            mapped = SSHUnavailableError(details)
+            mapped.retryable = True
+            return mapped
+        return UnavailableError(details)
     return SandboxError(details)
 
 

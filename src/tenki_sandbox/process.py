@@ -11,6 +11,7 @@ from ._pb import pb
 from ._time import duration_ms
 from .errors import (
     CapabilityUnavailableError,
+    InvalidArgumentError,
     PrimitiveTimeoutError,
     SessionTerminatedError,
     is_session_terminated_reason,
@@ -76,8 +77,25 @@ def _disk_usage_from_exit(exit: object) -> DiskUsage | None:
     )
 
 
+def _retain_within_cap(stream, data: bytes) -> bytes:
+    """Slices ``data`` to what still fits under the stream's output cap, flagging any drop."""
+    if stream._max_bytes is None:
+        return data
+    kept = data[: max(0, stream._max_bytes - stream._retained)]
+    if len(kept) < len(data):
+        stream._truncated = True
+    stream._retained += len(kept)
+    return kept
+
+
 def _command_result_from_exit(
-    exit: pb.RunExit, argv: list[str], stdout: bytes, stderr: bytes
+    exit: pb.RunExit,
+    argv: list[str],
+    stdout: bytes,
+    stderr: bytes,
+    *,
+    stdout_truncated: bool,
+    stderr_truncated: bool,
 ) -> CommandResult:
     if exit.reason.startswith("first_frame_timeout"):
         raise PrimitiveTimeoutError(exit.reason, primitive="run")
@@ -99,6 +117,8 @@ def _command_result_from_exit(
         errno=exit.errno or None,
         timed_out=bool(exit.timed_out),
         disk=_disk_usage_from_exit(exit),
+        stdout_truncated=stdout_truncated,
+        stderr_truncated=stderr_truncated,
     )
 
 
@@ -180,19 +200,23 @@ def _is_retryable_run_establishment_error(
 
 
 class ProcessStream(Iterable[bytes]):
-    def __init__(self, *, stream_only: bool = False) -> None:
+    def __init__(self, *, stream_only: bool = False, max_bytes: int | None = None) -> None:
         self._queue: queue.Queue[bytes | Exception | None] = queue.Queue(
             maxsize=_STREAM_QUEUE_CAPACITY if stream_only else 0
         )
         self._chunks: list[bytes] = []
         self._stream_only = stream_only
         self._cancelled = threading.Event()
+        self._max_bytes = max_bytes or None
+        self._retained = 0
+        self._truncated = False
 
     def push(self, data: bytes) -> None:
         if not data:
             return
-        if not self._stream_only:
-            self._chunks.append(data)
+        # Cap only the retained copy; the live stream still gets every chunk.
+        if not self._stream_only and (kept := _retain_within_cap(self, data)):
+            self._chunks.append(kept)
         chunk_size = _STREAM_CHUNK_BYTES if self._stream_only else len(data)
         for offset in range(0, len(data), chunk_size):
             if self._cancelled.is_set():
@@ -247,12 +271,14 @@ class Process:
         stdin: bytes | str | None = None,
         privileged: bool = False,
         stream_only: bool = False,
+        max_output_bytes: int | None = None,
         with_secrets: bool = False,
     ) -> None:
+        _validate_max_output_bytes(max_output_bytes)
         self.argv = normalize_argv(argv)
         self._stream_only = stream_only
-        self.stdout = ProcessStream(stream_only=stream_only)
-        self.stderr = ProcessStream(stream_only=stream_only)
+        self.stdout = ProcessStream(stream_only=stream_only, max_bytes=max_output_bytes)
+        self.stderr = ProcessStream(stream_only=stream_only, max_bytes=max_output_bytes)
         self._outbound: queue.Queue[pb.RunRequest | None] = queue.Queue()
         self._started = threading.Event()
         self._done = threading.Event()
@@ -375,7 +401,12 @@ class Process:
                             self.stderr.push(bytes(frame.stderr))
                         elif kind == "exit":
                             self._result = _command_result_from_exit(
-                                frame.exit, self.argv, self.stdout.read(), self.stderr.read()
+                                frame.exit,
+                                self.argv,
+                                self.stdout.read(),
+                                self.stderr.read(),
+                                stdout_truncated=self.stdout._truncated,
+                                stderr_truncated=self.stderr._truncated,
                             )
                             return
                     raise RuntimeError("sandbox run stream closed before exit")
@@ -437,3 +468,12 @@ class Process:
                 return
             self._stdin_closed = True
         self._outbound.put(pb.RunRequest(stdin_close=True))
+
+
+def _validate_max_output_bytes(max_output_bytes: int | None) -> None:
+    if max_output_bytes is None:
+        return
+    if isinstance(max_output_bytes, bool) or not isinstance(max_output_bytes, int):
+        raise InvalidArgumentError("max_output_bytes must be an integer")
+    if max_output_bytes < 0:
+        raise InvalidArgumentError("max_output_bytes must not be negative")

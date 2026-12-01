@@ -47,6 +47,9 @@ class CommandResult:
     #: Sandbox filesystem state observed while the command ran. ``None`` when
     #: the guest did not report it.
     disk: DiskUsage | None = None
+    #: Output past ``exec(max_output_bytes=...)`` was dropped from this stream.
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
 
     @property
     def ok(self) -> bool:

@@ -475,3 +475,142 @@ async def test_async_exec_omits_disk_when_guest_is_silent():
     result = await sandbox.exec("true")
 
     assert result.disk is None
+
+
+class ChunkedOutputDataPlaneRPC(FakeDataPlaneRPC):
+    def run(self, requests):
+        async def gen():
+            first = await requests.__anext__()
+            self.run_starts.append(first.start)
+            yield pb.RunResponse(started=pb.RunStarted(pid=42))
+            yield pb.RunResponse(stdout=b"abcd")
+            yield pb.RunResponse(stderr=b"12")
+            yield pb.RunResponse(stdout=b"efgh")
+            yield pb.RunResponse(stderr=b"34567")
+            yield pb.RunResponse(stdout=b"ijkl")
+            yield pb.RunResponse(exit=pb.RunExit(exit_code=0, duration_ms=12, reason="exit"))
+
+        return gen()
+
+
+async def test_async_exec_max_output_bytes_caps_each_stream_and_keeps_reading():
+    rpc = ChunkedOutputDataPlaneRPC()
+    sandbox = await _sandbox(rpc)
+
+    result = await sandbox.exec("noisy", max_output_bytes=7)
+
+    # Exit arrives after the dropped output, so the stream was read to the end.
+    assert result.ok
+    assert result.stdout == b"abcdefg"
+    assert result.stdout_truncated is True
+    assert result.stderr == b"1234567"
+    assert result.stderr_truncated is False
+
+
+@pytest.mark.parametrize("max_output_bytes", [None, 0])
+async def test_async_exec_without_output_cap_keeps_everything(max_output_bytes):
+    rpc = ChunkedOutputDataPlaneRPC()
+    sandbox = await _sandbox(rpc)
+
+    result = await sandbox.exec("noisy", max_output_bytes=max_output_bytes)
+
+    assert result.stdout == b"abcdefghijkl"
+    assert result.stderr == b"1234567"
+    assert result.stdout_truncated is False
+    assert result.stderr_truncated is False
+
+
+@pytest.mark.parametrize("max_output_bytes", [None, 7])
+async def test_async_exec_drops_the_live_output_it_never_reads(monkeypatch, max_output_bytes):
+    sandbox = await _sandbox(ChunkedOutputDataPlaneRPC())
+    started = []
+    start = sandbox.start
+
+    async def capture_start(*args, **kwargs):
+        started.append(await start(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(sandbox, "start", capture_start)
+
+    result = await sandbox.exec("noisy", max_output_bytes=max_output_bytes)
+
+    assert result.stdout.startswith(b"abcdefg")
+    assert [chunk async for chunk in started[0].stdout] == []
+    assert [chunk async for chunk in started[0].stderr] == []
+
+
+@pytest.mark.parametrize("max_output_bytes", [-1, 1.5, True])
+async def test_async_exec_rejects_invalid_max_output_bytes_before_running(max_output_bytes):
+    rpc = ChunkedOutputDataPlaneRPC()
+    sandbox = await _sandbox(rpc)
+
+    with pytest.raises(errors.InvalidArgumentError, match="max_output_bytes"):
+        await sandbox.exec("noisy", max_output_bytes=max_output_bytes)
+
+    assert rpc.run_starts == []
+
+
+@pytest.mark.parametrize(
+    ("stream_only", "max_bytes", "chunks", "streamed", "retained", "truncated"),
+    [
+        pytest.param(
+            False, 5, [b"abc", b"defg", b"hij"], [b"abc", b"defg", b"hij"], b"abcde", True,
+            id="streams-beyond-cap-and-retains-within-cap",
+        ),
+        pytest.param(
+            False, 7, [b"abc", b"defg"], [b"abc", b"defg"], b"abcdefg", False,
+            id="exactly-at-cap",
+        ),
+        pytest.param(
+            False, 20, [b"abc", b"", b"defg"], [b"abc", b"defg"], b"abcdefg", False,
+            id="under-cap-skips-empty-chunks",
+        ),
+        pytest.param(
+            False, None, [b"abc", b"defg"], [b"abc", b"defg"], b"abcdefg", False,
+            id="uncapped",
+        ),
+        pytest.param(
+            True, 3, [b"abcdef", b"ghi"], [b"abcdef", b"ghi"], b"", False,
+            id="stream-only-retains-nothing",
+        ),
+    ],
+)
+async def test_async_process_stream_streams_every_chunk_and_caps_only_retained_bytes(
+    stream_only, max_bytes, chunks, streamed, retained, truncated
+):
+    from tenki_sandbox.aio.process import AsyncProcessStream
+
+    stream = AsyncProcessStream(stream_only=stream_only, max_bytes=max_bytes)
+    for chunk in chunks:
+        await stream.push(chunk)
+    await stream.close()
+
+    assert [chunk async for chunk in stream] == streamed
+    assert stream.read() == retained
+    assert stream._truncated is truncated
+
+
+async def test_async_start_max_output_bytes_streams_every_chunk_and_caps_result():
+    rpc = ChunkedOutputDataPlaneRPC()
+    sandbox = await _sandbox(rpc)
+
+    proc = await sandbox.start("noisy", max_output_bytes=7)
+    await proc.close_stdin()
+
+    assert b"".join([chunk async for chunk in proc.stdout]) == b"abcdefghijkl"
+    assert b"".join([chunk async for chunk in proc.stderr]) == b"1234567"
+    result = await proc.wait()
+    assert result.stdout == b"abcdefg"
+    assert result.stdout_truncated is True
+    assert result.stderr == b"1234567"
+    assert result.stderr_truncated is False
+
+
+@pytest.mark.parametrize("cap", [True, 1.5, -1])
+async def test_async_process_rejects_invalid_output_cap_before_start(cap):
+    from tenki_sandbox.aio.process import AsyncProcess
+
+    with pytest.raises(errors.InvalidArgumentError):
+        AsyncProcess("session", ["true"], max_output_bytes=cap)
+    with pytest.raises(errors.InvalidArgumentError):
+        await AsyncProcess.start(None, "session", ["true"], max_output_bytes=cap)

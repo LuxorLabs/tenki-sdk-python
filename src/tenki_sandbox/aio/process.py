@@ -13,11 +13,13 @@ from ..errors import (
 )
 from ..models import CommandResult
 from ..process import (
+    _validate_max_output_bytes,
     _STREAM_CHUNK_BYTES,
     _STREAM_QUEUE_CAPACITY,
     _command_result_from_exit,
     _is_provisioning_session_not_found,
     _is_retryable_run_establishment_error,
+    _retain_within_cap,
     normalize_argv,
 )
 
@@ -45,19 +47,23 @@ class _StaticAsyncProcessSandbox:
 class AsyncProcessStream:
     """Async-iterable byte stream backed by an asyncio.Queue."""
 
-    def __init__(self, *, stream_only: bool = False) -> None:
+    def __init__(self, *, stream_only: bool = False, max_bytes: int | None = None) -> None:
         self._queue: asyncio.Queue = asyncio.Queue(
             maxsize=_STREAM_QUEUE_CAPACITY if stream_only else 0
         )
         self._chunks: list[bytes] = []
         self._stream_only = stream_only
         self._cancelled = False
+        self._max_bytes = max_bytes or None
+        self._retained = 0
+        self._truncated = False
 
     async def push(self, data: bytes) -> None:
         if not data:
             return
-        if not self._stream_only:
-            self._chunks.append(data)
+        # Cap only the retained copy; the live stream still gets every chunk.
+        if not self._stream_only and (kept := _retain_within_cap(self, data)):
+            self._chunks.append(kept)
         chunk_size = _STREAM_CHUNK_BYTES if self._stream_only else len(data)
         for offset in range(0, len(data), chunk_size):
             if self._cancelled:
@@ -112,12 +118,14 @@ class AsyncProcess:
         timeout: float | int | object | None = None,
         privileged: bool = False,
         stream_only: bool = False,
+        max_output_bytes: int | None = None,
         with_secrets: bool = False,
     ) -> None:
+        _validate_max_output_bytes(max_output_bytes)
         self.argv = normalize_argv(argv)
         self._stream_only = stream_only
-        self.stdout = AsyncProcessStream(stream_only=stream_only)
-        self.stderr = AsyncProcessStream(stream_only=stream_only)
+        self.stdout = AsyncProcessStream(stream_only=stream_only, max_bytes=max_output_bytes)
+        self.stderr = AsyncProcessStream(stream_only=stream_only, max_bytes=max_output_bytes)
         self._outbound: asyncio.Queue = asyncio.Queue()
         self._started = asyncio.Event()
         self._done = asyncio.Event()
@@ -154,6 +162,7 @@ class AsyncProcess:
         stdin: bytes | str | None = None,
         privileged: bool = False,
         stream_only: bool = False,
+        max_output_bytes: int | None = None,
         with_secrets: bool = False,
     ) -> "AsyncProcess":
         proc = cls(
@@ -164,6 +173,7 @@ class AsyncProcess:
             timeout=timeout,
             privileged=privileged,
             stream_only=stream_only,
+            max_output_bytes=max_output_bytes,
             with_secrets=with_secrets,
         )
         proc._sandbox = (
@@ -274,7 +284,12 @@ class AsyncProcess:
                             await self.stderr.push(bytes(frame.stderr))
                         elif kind == "exit":
                             self._result = _command_result_from_exit(
-                                frame.exit, self.argv, self.stdout.read(), self.stderr.read()
+                                frame.exit,
+                                self.argv,
+                                self.stdout.read(),
+                                self.stderr.read(),
+                                stdout_truncated=self.stdout._truncated,
+                                stderr_truncated=self.stderr._truncated,
                             )
                             return
                     raise RuntimeError("sandbox run stream closed before exit")

@@ -106,7 +106,7 @@ The server may reject options from later milestones, including wake-on-connect a
 
 `pause()` returns once the sandbox is `PAUSED`: the memory checkpoint is on the host and the RBD rootfs image is finalized.
 Ceph and R2 replication continue in the background after it returns.
-It raises an error carrying the rollback reason if a verified rollback restores `RUNNING`.
+It requests the pause asynchronously and polls like `wait_paused()` for up to 180 seconds, raising `PauseFailedError` if a verified rollback restores `RUNNING`.
 `pause_async()` returns after the service durably accepts the request and moves the sandbox to `PAUSING` on a node that supports asynchronous pause.
 Acceptance does not mean the VM has stopped, so call `wait_paused()` before resuming or relying on the checkpoint.
 It returns at `PAUSED` and raises `PauseFailedError` if a verified rollback restores `RUNNING`.
@@ -386,6 +386,11 @@ Argv may be passed as separate arguments or as a single list:
 sb.exec("sh", "-c", "echo hi")
 sb.exec(["sh", "-c", "echo hi"])  # equivalent
 ```
+
+Pass `max_output_bytes` to keep at most that many bytes of each of stdout and stderr.
+The command keeps running and the rest is dropped; `result.stdout_truncated` and `result.stderr_truncated` say whether anything was.
+`start` takes the same cap: iterating `proc.stdout` still yields every chunk, and only what `wait()` returns is capped.
+The default, `None` or `0`, keeps all output, and a negative value raises `InvalidArgumentError` before the command runs.
 
 `start` returns a live process:
 

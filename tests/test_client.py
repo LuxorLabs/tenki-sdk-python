@@ -18,6 +18,7 @@ from tenki_sandbox import (
     EgressHttpRule,
     InvalidAuthTokenError,
     InvalidResourceConfigError,
+    InvalidStateError,
     MissingAuthTokenError,
     PauseFailedError,
     PauseWaitCancelledError,
@@ -30,9 +31,11 @@ from tenki_sandbox import (
     SandboxError,
     SandboxWarningCode,
     SandboxWarningNotification,
+    SessionTerminatedError,
     SnapshotNotFoundError,
     TemplateRuntimeFailedError,
     UnauthorizedError,
+    UnavailableError,
     WaitReadyFailedError,
 )
 from tenki_sandbox._convert import sandbox_info
@@ -847,9 +850,11 @@ def test_pause_and_resume_reset_data_plane():
     sandbox = client.create(workspace_id="ws-1", wait=False)
 
     paused_credential, paused_rpc = _prime_data_plane(sandbox)
+    rpc.get_states = [pb.SESSION_STATE_PAUSED]
     sandbox.pause()
     assert sandbox.state == "PAUSED"
-    assert getattr(rpc.requests["pause_session"][-1], "async") is False
+    assert getattr(rpc.requests["pause_session"][-1], "async") is True
+    assert len(rpc.requests["get_session"]) == 1
     assert paused_credential.stopped is True
     assert paused_rpc.closed is True
     assert sandbox._data_plane_credentials is None
@@ -924,6 +929,7 @@ def test_create_terminal_wait_failure_is_not_wrapped():
         Client(rpc=rpc).create(workspace_id="ws-1", wait=True, timeout=0)
 
     assert not isinstance(exc_info.value, WaitReadyFailedError)
+    assert isinstance(exc_info.value, SessionTerminatedError)
 
 
 def test_wait_ready_uses_stream_until_running():
@@ -1131,6 +1137,163 @@ def test_wait_paused_raises_when_pause_rolls_back():
         sandbox.wait_paused(timeout=5)
 
 
+def test_pause_skips_polling_when_host_pauses_synchronously():
+    rpc = FakeRPC()
+    sandbox = Client(rpc=rpc).create(workspace_id="ws-1", wait=False)
+
+    def pause_session(req):
+        rpc.requests["pause_session"].append(req)
+        return pb.PauseSessionResponse(session=_session(pb.SESSION_STATE_PAUSED))
+
+    rpc.pause_session = pause_session
+    sandbox.pause()
+
+    assert sandbox.state == "PAUSED"
+    assert getattr(rpc.requests["pause_session"][-1], "async") is True
+    assert rpc.requests["get_session"] == []
+
+
+def test_pause_polls_until_paused(monkeypatch):
+    rpc = FakeRPC()
+    rpc.get_states = [pb.SESSION_STATE_PAUSING, pb.SESSION_STATE_PAUSED]
+    sandbox = Client(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    monkeypatch.setattr("tenki_sandbox.sandbox.time.sleep", lambda _duration: None)
+
+    sandbox.pause()
+
+    assert sandbox.state == "PAUSED"
+    assert len(rpc.requests["pause_session"]) == 1
+    assert len(rpc.requests["get_session"]) == 2
+
+
+def test_pause_surfaces_rollback_as_pause_failed(monkeypatch):
+    rpc = FakeRPC()
+    rpc.get_states = [pb.SESSION_STATE_PAUSING, pb.SESSION_STATE_RUNNING]
+    sandbox = Client(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    monkeypatch.setattr("tenki_sandbox.sandbox.time.sleep", lambda _duration: None)
+
+    with pytest.raises(PauseFailedError):
+        sandbox.pause()
+
+
+def _flaky_get_session(rpc, first_error):
+    get_session = rpc.get_session
+    calls = []
+
+    def get_session_through_gateway(req):
+        calls.append(req)
+        if len(calls) == 1:
+            raise first_error
+        return get_session(req)
+
+    rpc.get_session = get_session_through_gateway
+    return calls
+
+
+def test_pause_keeps_polling_through_an_unavailable_poll(monkeypatch):
+    rpc = FakeRPC()
+    rpc.get_states = [pb.SESSION_STATE_PAUSED]
+    calls = _flaky_get_session(rpc, _rpc_error("UNAVAILABLE", "HTTP status 503 Service Unavailable"))
+    sandbox = Client(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    monkeypatch.setattr("tenki_sandbox.sandbox.time.sleep", lambda _duration: None)
+
+    sandbox.pause()
+
+    assert sandbox.state == "PAUSED"
+    assert len(calls) == 2
+
+
+def test_wait_paused_fails_fast_on_other_poll_errors(monkeypatch):
+    rpc = FakeRPC()
+    calls = _flaky_get_session(rpc, _rpc_error("PERMISSION_DENIED", "denied"))
+    sandbox = Client(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    monkeypatch.setattr("tenki_sandbox.sandbox.time.sleep", lambda _duration: None)
+
+    with pytest.raises(PermissionDeniedError, match="denied"):
+        sandbox.wait_paused(timeout=5)
+
+    assert len(calls) == 1
+
+
+def _script_resume(rpc, outcomes):
+    def resume_session(req):
+        rpc.requests["resume_session"].append(req)
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return pb.ResumeSessionResponse(session=_session(outcome))
+
+    rpc.resume_session = resume_session
+
+
+def _fake_resume_clock(monkeypatch):
+    from types import SimpleNamespace
+    import tenki_sandbox.sandbox as module
+
+    now = [0.0]
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+    return sleeps
+
+
+def test_resume_retries_unavailable_with_backoff(monkeypatch):
+    rpc = FakeRPC()
+    sandbox = Client(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    torn_down = "paused source is still being torn down, retry shortly"
+    _script_resume(
+        rpc,
+        [
+            _rpc_error("UNAVAILABLE", torn_down),
+            _rpc_error("UNAVAILABLE", torn_down),
+            pb.SESSION_STATE_RUNNING,
+        ],
+    )
+    sleeps = _fake_resume_clock(monkeypatch)
+    credential, data_plane = _prime_data_plane(sandbox)
+
+    sandbox.resume()
+
+    assert sandbox.state == "RUNNING"
+    assert len(rpc.requests["resume_session"]) == 3
+    assert sleeps == [1.0, 2.0]
+    assert credential.stopped is True and data_plane.closed is True
+
+
+def test_resume_raises_last_unavailable_after_budget(monkeypatch):
+    rpc = FakeRPC()
+    sandbox = Client(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    _script_resume(rpc, [_rpc_error("UNAVAILABLE", f"torn down #{n}") for n in range(100)])
+    sleeps = _fake_resume_clock(monkeypatch)
+
+    with pytest.raises(UnavailableError) as exc_info:
+        sandbox.resume()
+
+    attempts = len(rpc.requests["resume_session"])
+    assert str(exc_info.value) == f"torn down #{attempts - 1}"
+    assert exc_info.value.retryable is True
+    assert sleeps[:5] == [1.0, 2.0, 4.0, 5.0, 5.0]
+    assert max(sleeps) == 5.0
+    assert sum(sleeps) == 60.0
+
+
+def test_resume_raises_non_retryable_errors_immediately(monkeypatch):
+    rpc = FakeRPC()
+    sandbox = Client(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    _script_resume(rpc, [_rpc_error("PERMISSION_DENIED", "denied")])
+    sleeps = _fake_resume_clock(monkeypatch)
+
+    with pytest.raises(PermissionDeniedError, match="denied"):
+        sandbox.resume()
+
+    assert len(rpc.requests["resume_session"]) == 1
+    assert sleeps == []
+
+
 def _session_sequence(rpc, *sessions):
     queue = list(sessions)
 
@@ -1286,6 +1449,26 @@ def test_wait_ready_stream_preserves_terminal_state_error_type():
         sandbox.wait_ready(timeout=1)
 
 
+@pytest.mark.parametrize("path", ["stream", "poll", "paused"])
+def test_terminal_state_waits_raise_session_terminated_error(path):
+    rpc = FakeRPC()
+    rpc.wait_states = [pb.SESSION_STATE_TERMINATING]
+    rpc.wait_unimplemented = path == "poll"
+    rpc.get_states = [pb.SESSION_STATE_TERMINATED]
+    sandbox = Client(rpc=rpc).create(workspace_id="ws-1", wait=False)
+
+    with pytest.raises(SessionTerminatedError) as exc_info:
+        if path == "paused":
+            sandbox.wait_paused(timeout=1)
+        else:
+            sandbox.wait_ready(timeout=1)
+
+    state = "TERMINATING" if path == "stream" else "TERMINATED"
+    assert str(exc_info.value) == f"sandbox entered terminal state: {state}"
+    assert isinstance(exc_info.value, RuntimeError)
+    assert exc_info.value.retryable is True
+
+
 def test_public_error_exports_are_importable():
     for name in [
         "VolumeNotFoundError",
@@ -1301,6 +1484,8 @@ def test_public_error_exports_are_importable():
         "PauseFailedError",
         "PauseWaitCancelledError",
         "InvalidStateError",
+        "InvalidArgumentError",
+        "UnavailableError",
         "InvalidAuthTokenError",
         "StreamClosedError",
         "CapabilityUnavailableError",
@@ -1882,3 +2067,30 @@ def test_create_does_not_allocate_without_public_egress_api_support():
         client.create(public_egress={}, wait=False)
     assert not rpc.requests["create_session"]
     assert not rpc.requests["terminate_session"]
+
+
+@pytest.mark.parametrize("code", ["UNAVAILABLE", "NOT_FOUND"])
+def test_wait_resumed_tolerates_transient_poll_failure(monkeypatch, code):
+    rpc = FakeRPC()
+    rpc.get_states = [pb.SESSION_STATE_RESUMING, pb.SESSION_STATE_RUNNING]
+    sandbox = Client(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    calls = _flaky_get_session(rpc, _rpc_error(code, "transient"))
+    monkeypatch.setattr("tenki_sandbox.sandbox.time.sleep", lambda _duration: None)
+
+    sandbox.wait_resumed(timeout=5)
+
+    assert sandbox.state == "RUNNING"
+    assert len(calls) == 3
+
+
+def test_resume_does_not_retry_ssh_unavailable(monkeypatch):
+    from tenki_sandbox.errors import SSHUnavailableError
+
+    rpc = FakeRPC()
+    sandbox = Client(rpc=rpc).create(workspace_id="ws-1", wait=False)
+    _script_resume(rpc, [_rpc_error("UNAVAILABLE", "ssh gateway unavailable")])
+    sleeps = _fake_resume_clock(monkeypatch)
+    with pytest.raises(SSHUnavailableError):
+        sandbox.resume()
+    assert len(rpc.requests["resume_session"]) == 1
+    assert sleeps == []

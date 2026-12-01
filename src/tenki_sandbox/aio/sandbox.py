@@ -23,7 +23,9 @@ from ..errors import (
     ResumeWaitCancelledError,
     ResumeWaitTimeoutError,
     SessionNotFoundError,
+    UnavailableError,
     WaitReadyFailedError,
+    _SessionTerminalStateError,
     map_fork_error,
     map_rpc_error,
 )
@@ -47,11 +49,15 @@ from ..models import (
     StorageMountSpec,
 )
 from ..sandbox import (
+    _RESUME_RETRY_BUDGET,
+    _RESUME_RETRY_INITIAL_DELAY,
+    _RESUME_RETRY_MAX_DELAY,
     _WaitStreamEndedError,
     _is_retryable_wait_poll_error,
     _is_retryable_wait_stream_error,
     _raise_mapped,
     _resume_failed_error,
+    _validate_max_output_bytes,
     _wait_poll_call_kwargs,
     _wait_ready_timeout,
 )
@@ -531,11 +537,11 @@ class AsyncSandbox:
             if self.state == "RUNNING":
                 return
             if self.state in {"TERMINATING", "TERMINATED"}:
-                raise RuntimeError(f"sandbox entered terminal state: {self.state}")
+                raise _SessionTerminalStateError(f"sandbox entered terminal state: {self.state}")
         if self.state == "RUNNING":
             return
         if self.state in {"TERMINATING", "TERMINATED"}:
-            raise RuntimeError(f"sandbox entered terminal state: {self.state}")
+            raise _SessionTerminalStateError(f"sandbox entered terminal state: {self.state}")
         raise _WaitStreamEndedError(f"readiness stream ended before sandbox {self.id} became ready")
 
     async def _wait_ready_poll(self, timeout: float) -> None:
@@ -556,7 +562,7 @@ class AsyncSandbox:
                 if self.state == "RUNNING":
                     return
                 if self.state in {"TERMINATING", "TERMINATED"}:
-                    raise RuntimeError(f"sandbox entered terminal state: {self.state}")
+                    raise _SessionTerminalStateError(f"sandbox entered terminal state: {self.state}")
             if time.monotonic() >= deadline:
                 break
             await asyncio.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
@@ -579,13 +585,13 @@ class AsyncSandbox:
                 )
             try:
                 await self.refresh()
-            except SessionNotFoundError:
+            except (SessionNotFoundError, UnavailableError):
                 pass
             else:
                 if self.state == "PAUSED":
                     return
                 if self.state in {"TERMINATING", "TERMINATED"}:
-                    raise RuntimeError(f"sandbox entered terminal state: {self.state}")
+                    raise _SessionTerminalStateError(f"sandbox entered terminal state: {self.state}")
                 if self.state == "PAUSING":
                     saw_pausing = True
                 elif self.state == "RUNNING" and (
@@ -615,13 +621,13 @@ class AsyncSandbox:
                 )
             try:
                 await self.refresh()
-            except SessionNotFoundError:
+            except (SessionNotFoundError, UnavailableError):
                 pass
             else:
                 if self.state == "RUNNING":
                     return
                 if self.state in {"TERMINATING", "TERMINATED"}:
-                    raise RuntimeError(f"sandbox entered terminal state: {self.state}")
+                    raise _SessionTerminalStateError(f"sandbox entered terminal state: {self.state}")
                 if self.state == "RESUMING":
                     saw_resuming = True
                     paused_at = self._info.paused_at or paused_at
@@ -658,8 +664,10 @@ class AsyncSandbox:
         stdin: bytes | str | None = None,
         privileged: bool = False,
         stream_only: bool = False,
+        max_output_bytes: int | None = None,
         with_secrets: bool = False,
     ) -> AsyncProcess:
+        _validate_max_output_bytes(max_output_bytes)
         rpc = await self._ensure_data_plane(verify_serving=False)
         if rpc is None:
             raise RuntimeError("sandbox data-plane endpoint unavailable")
@@ -673,6 +681,7 @@ class AsyncSandbox:
             stdin=stdin,
             privileged=privileged,
             stream_only=stream_only,
+            max_output_bytes=max_output_bytes,
             with_secrets=with_secrets,
         )
 
@@ -685,9 +694,11 @@ class AsyncSandbox:
         input: bytes | str | None = None,
         check: bool = False,
         privileged: bool = False,
+        max_output_bytes: int | None = None,
         with_secrets: bool = False,
     ) -> CommandResult:
-        """Runs argv to completion; ``with_secrets`` adds the secrets delivered to the session, and ``env`` still wins."""
+        """Run argv with optional secrets and a per-stream retained output cap (None or 0 is unlimited)."""
+        _validate_max_output_bytes(max_output_bytes)
         proc = await self.start(
             *argv,
             cwd=cwd,
@@ -695,8 +706,12 @@ class AsyncSandbox:
             timeout=timeout,
             stdin=input,
             privileged=privileged,
+            max_output_bytes=max_output_bytes,
             with_secrets=with_secrets,
         )
+        # Drop the live streams nobody reads, so memory stays within the retained cap.
+        await proc.stdout.cancel()
+        await proc.stderr.cancel()
         if input is None:
             await proc.close_stdin()
         result = await proc.wait()
@@ -863,7 +878,10 @@ class AsyncSandbox:
 
     async def pause(self) -> None:
         """Pause the sandbox. Its paused state is deleted, even for sticky sandboxes, at info.pause_expires_at; take a snapshot while it runs to keep it longer."""
-        await self._pause(async_=False)
+        # Accept asynchronously and poll, so gateways cannot cut a long-held RPC.
+        await self._pause(async_=True)
+        if self.state != "PAUSED":
+            await self.wait_paused()
 
     async def pause_async(self) -> None:
         await self._pause(async_=True)
@@ -882,6 +900,7 @@ class AsyncSandbox:
         """Resume and return once the sandbox is RUNNING; joins a resume already in flight.
 
         Raises ResumeWaitTimeoutError if the client timeout passes first; the resume may still land.
+        Retries UnavailableError, such as a paused source still being torn down, for up to 60s.
         """
         await self._resume(async_=False)
 
@@ -892,18 +911,26 @@ class AsyncSandbox:
     async def _resume(self, *, async_: bool) -> None:
         req = pb.ResumeSessionRequest(session_id=self.id)
         setattr(req, "async", async_)
-        try:
-            resp = await self._client._rpc.resume_session(req)
-            self._info = sandbox_info(resp.session)
-        except Exception as err:
-            mapped = map_rpc_error(err)
-            # The deadline ends the wait for RUNNING, not necessarily the resume.
-            if not async_ and isinstance(mapped, CommandTimeoutError):
-                raise ResumeWaitTimeoutError(
-                    f"sandbox {self.id} did not resume before the deadline; it may still be "
-                    "resuming, call wait_resumed to keep waiting"
-                ) from err
-            raise mapped from err
+        deadline = time.monotonic() + _RESUME_RETRY_BUDGET
+        delay = _RESUME_RETRY_INITIAL_DELAY
+        while True:
+            try:
+                resp = await self._client._rpc.resume_session(req)
+                self._info = sandbox_info(resp.session)
+                break
+            except Exception as err:
+                mapped = map_rpc_error(err)
+                # The deadline ends the wait for RUNNING, not necessarily the resume.
+                if not async_ and isinstance(mapped, CommandTimeoutError):
+                    raise ResumeWaitTimeoutError(
+                        f"sandbox {self.id} did not resume before the deadline; it may still be "
+                        "resuming, call wait_resumed to keep waiting"
+                    ) from err
+                remaining = deadline - time.monotonic()
+                if not isinstance(mapped, UnavailableError) or remaining <= 0:
+                    raise mapped from err
+                await asyncio.sleep(min(delay, remaining))
+                delay = min(delay * 2, _RESUME_RETRY_MAX_DELAY)
         # The session may resume on a different host; re-bootstrap on next use.
         await self._reset_data_plane()
 

@@ -6,13 +6,17 @@ import tenki_sandbox
 from tenki_sandbox import (
     Client,
     GiB,
+    InvalidArgumentError,
     InvalidResourceConfigError,
     PermissionDeniedError,
     QuotaExceededError,
+    SandboxError,
+    UnavailableError,
     VolumeAttachment,
 )
 from tenki_sandbox._pb import pb, template_pb
 from tenki_sandbox._convert import template_build
+from tenki_sandbox._transport import _ConnectError
 from tenki_sandbox.errors import (
     GitOperationFailedError,
     InvalidStateError,
@@ -162,6 +166,52 @@ def test_unconfigured_session_metrics_is_not_retryable():
     mapped = map_rpc_error(FakeRpcError("FAILED_PRECONDITION", "sandbox session metrics are not configured"))
     assert isinstance(mapped, InvalidStateError)
     assert not getattr(mapped, "retryable", False)
+
+
+@pytest.mark.parametrize(
+    ("make_error", "want", "want_retryable"),
+    [
+        (lambda: FakeRpcError("INVALID_ARGUMENT", "invalid session id"), InvalidArgumentError, False),
+        (lambda: _ConnectError("invalid_argument", "invalid session id"), InvalidArgumentError, False),
+        (
+            lambda: FakeRpcError("UNAVAILABLE", "paused source is still being torn down, retry shortly"),
+            UnavailableError,
+            True,
+        ),
+        (lambda: _ConnectError("unavailable", "edge unreachable"), UnavailableError, True),
+    ],
+)
+def test_invalid_argument_and_unavailable_map_to_typed_errors(make_error, want, want_retryable):
+    err = make_error()
+    mapped = map_rpc_error(err)
+
+    assert type(mapped) is want
+    assert isinstance(mapped, SandboxError)
+    assert mapped.retryable is want_retryable
+    assert str(mapped) == err.details()
+
+
+def test_invalid_argument_error_is_also_a_value_error():
+    assert isinstance(InvalidArgumentError("bad"), ValueError)
+
+
+@pytest.mark.parametrize(
+    "make_error",
+    [
+        lambda: FakeRpcError(
+            "INVALID_ARGUMENT",
+            "protocol error: incomplete envelope: http2: server sent GOAWAY and closed the connection",
+        ),
+        lambda: _ConnectError("invalid_argument", "protocol error: incomplete envelope: unexpected EOF"),
+    ],
+)
+def test_invalid_argument_protocol_error_stays_a_plain_sandbox_error(make_error):
+    err = make_error()
+    mapped = map_rpc_error(err)
+
+    assert type(mapped) is SandboxError
+    assert mapped.retryable is False
+    assert str(mapped) == err.details()
 
 
 @pytest.mark.parametrize(
