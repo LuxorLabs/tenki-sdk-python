@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from pathlib import Path
 from typing import AsyncIterable, AsyncIterator, Iterable
 
@@ -8,11 +9,13 @@ from .._convert import file_info
 from .._pb import pb
 from ..fs import (
     MAX_UNARY_FILE_BYTES,
-    _overwrite_mode,
+    _check_parallel_responses,
+    _file_identity,
+    _large_write_target,
     _parallel_read_lane_count,
     _parallel_read_ranges,
     _parallel_read_size_ok,
-    _file_identity,
+    _parallel_writes_unavailable,
     _SizeChanged,
     _write_chunks,
 )
@@ -82,21 +85,124 @@ async def _read_parallel(rpc, session_id: str, path: str, size: int) -> bytes | 
     return bytes(buf)
 
 
+async def _stream_write(
+    rpc,
+    session_id: str,
+    path: str,
+    chunks: Iterable[bytes] | AsyncIterable[bytes],
+    *,
+    mode: int = 0o644,
+    truncate: bool = True,
+    sync: bool = False,
+    privileged: bool = False,
+    part: tuple[str, int, int] | None = None,
+):
+    """Send one write stream on ``rpc``: a whole file, or one ``(upload_id, offset, total_size)`` part of a parallel write."""
+    sent = 0
+    sent_all = False
+    source_errors: list[Exception] = []
+    upload_id, offset, total_size = part or ("", 0, 0)
+
+    async def requests():
+        nonlocal sent, sent_all
+        yield pb.WriteFileStreamRequest(
+            start=pb.WriteFileStreamStart(
+                session_id=session_id,
+                path=path,
+                mode=mode,
+                truncate=truncate,
+                sync=sync,
+                privileged=privileged,
+                upload_id=upload_id,
+                offset=offset,
+                total_size=total_size,
+            )
+        )
+        try:
+            async for chunk in _aiter_chunks(chunks):
+                if isinstance(chunk, str):
+                    chunk = chunk.encode()
+                sent += len(chunk)
+                yield pb.WriteFileStreamRequest(data=chunk)
+        except Exception as err:
+            source_errors.append(err)  # grpc.aio surfaces it as CancelledError
+            raise
+        sent_all = True
+
+    try:
+        resp = await rpc.write_file_stream(requests())
+    except (Exception, asyncio.CancelledError) as err:
+        if source_errors:
+            source = source_errors[0]
+            if isinstance(source, SandboxError):
+                raise source
+            raise SandboxError(str(source)) from source
+        if isinstance(err, asyncio.CancelledError):
+            raise
+        raise map_write_error(err) from err
+    # An early OK would otherwise truncate silently; this only catches frames not yet handed to the transport.
+    if not sent_all:
+        raise StreamClosedError("server ended the write stream before all data was sent")
+    ensure_full_write(path, sent, resp.bytes_written)
+    return resp
+
+
+async def _write_parallel(rpc, session_id: str, path: str, data: bytes, mode: int) -> str:
+    """Async counterpart of ``tenki_sandbox.fs._write_parallel``."""
+    lanes = getattr(rpc, "lanes", None)
+    rpcs = lanes(_parallel_read_lane_count(len(data))) if callable(lanes) else [rpc]
+    if len(rpcs) < 2:
+        return "single-lane"
+    upload_id = uuid.uuid4().hex
+    view = memoryview(data)
+    tasks = [
+        asyncio.ensure_future(
+            _stream_write(
+                lane, session_id, path, _write_chunks(view[offset:end]), mode=mode, part=(upload_id, offset, len(data))
+            )
+        )
+        for lane, (offset, end) in zip(rpcs, _parallel_read_ranges(len(data), len(rpcs)))
+    ]
+    # A failed part cancels the others rather than letting them upload the rest of the file for nothing.
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+    finally:
+        for task in tasks:
+            task.cancel()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    # Fall back to one stream when a lane failed or was cancelled while the caller was not, such as by a closed channel.
+    if any(isinstance(r, BaseException) for r in results):
+        errors = [r for r in results if isinstance(r, BaseException) and not isinstance(r, asyncio.CancelledError)]
+        return "unsupported" if errors and _parallel_writes_unavailable(errors[0]) else "part-failed"
+    return _check_parallel_responses(path, upload_id, list(results))
+
+
 class AsyncSandboxFS:
     def __init__(self, resolve_rpc, session_id: str) -> None:
         # resolve_rpc is an async callable returning the data-plane rpc; it is
         # resolved per call so fs picks up a data plane bootstrapped after init.
         self._resolve_rpc = resolve_rpc
         self._session_id = session_id
+        # Set once this sandbox refused a parallel write, so later large writes use one stream.
+        self._parallel_writes_unavailable = False
 
     async def write_bytes(self, path: str, data: bytes) -> None:
-        """Write content; above 32 MiB it goes over ``write_stream``."""
+        """Write content; above 32 MiB it is streamed, in parallel parts when the sandbox supports it."""
         if len(data) > MAX_UNARY_FILE_BYTES:
             try:
-                info = await self.stat(path)
-            except FileNotFoundError:
-                info = None
-            await self.write_stream(path, _write_chunks(data), mode=_overwrite_mode(info))
+                rpc = await self._resolve_rpc()
+                resp = await rpc.stat(pb.StatRequest(session_id=self._session_id, path=path))
+            except Exception as err:
+                raise map_rpc_error(err) from err
+            mode, parallel = _large_write_target(resp)
+            # Only a server that advertises parts may get them: an older one writes each part as the whole file.
+            if parallel and not self._parallel_writes_unavailable:
+                outcome = await _write_parallel(await self._resolve_rpc(), self._session_id, path, data, mode)
+                if outcome == "written":
+                    return
+                if outcome == "unsupported":
+                    self._parallel_writes_unavailable = True
+            await self.write_stream(path, _write_chunks(data), mode=mode)
             return
         try:
             rpc = await self._resolve_rpc()
@@ -158,49 +264,16 @@ class AsyncSandboxFS:
         privileged: bool = False,
     ) -> None:
         """Streams chunks to path; ``privileged`` writes outside the workdir as root; setuid, setgid and sticky bits are never applied."""
-        sent = 0
-        sent_all = False
-        source_errors: list[Exception] = []
-
-        async def requests():
-            nonlocal sent, sent_all
-            yield pb.WriteFileStreamRequest(
-                start=pb.WriteFileStreamStart(
-                    session_id=self._session_id,
-                    path=path,
-                    mode=mode,
-                    truncate=truncate,
-                    sync=sync,
-                    privileged=privileged,
-                )
-            )
-            try:
-                async for chunk in _aiter_chunks(chunks):
-                    if isinstance(chunk, str):
-                        chunk = chunk.encode()
-                    sent += len(chunk)
-                    yield pb.WriteFileStreamRequest(data=chunk)
-            except Exception as err:
-                source_errors.append(err)  # grpc.aio surfaces it as CancelledError
-                raise
-            sent_all = True
-
-        try:
-            rpc = await self._resolve_rpc()
-            resp = await rpc.write_file_stream(requests())
-        except (Exception, asyncio.CancelledError) as err:
-            if source_errors:
-                source = source_errors[0]
-                if isinstance(source, SandboxError):
-                    raise source
-                raise SandboxError(str(source)) from source
-            if isinstance(err, asyncio.CancelledError):
-                raise
-            raise map_write_error(err) from err
-        # An early OK would otherwise truncate silently; this only catches frames not yet handed to the transport.
-        if not sent_all:
-            raise StreamClosedError("server ended the write stream before all data was sent")
-        ensure_full_write(path, sent, resp.bytes_written)
+        await _stream_write(
+            await self._resolve_rpc(),
+            self._session_id,
+            path,
+            chunks,
+            mode=mode,
+            truncate=truncate,
+            sync=sync,
+            privileged=privileged,
+        )
 
     async def upload(self, local_path: str | Path, remote_path: str, *, chunk_bytes: int = 1024 * 1024) -> None:
         path = Path(local_path)

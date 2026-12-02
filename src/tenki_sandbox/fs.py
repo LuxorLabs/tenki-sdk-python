@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Iterable
 
 from ._convert import file_info
 from ._pb import pb
-from .errors import FileNotFoundError, FileTooLargeError, SandboxError, StreamClosedError, ensure_full_write, map_rpc_error, map_write_error
+from .errors import FileNotFoundError, FileTooLargeError, IncompleteWriteError, SandboxError, StreamClosedError, ensure_full_write, map_rpc_error, map_write_error
 from .models import FileInfo
 
 # The data plane refuses unary ReadFile/WriteFile above this, so larger content goes over the stream RPCs.
@@ -40,8 +41,8 @@ class _SizeChanged(Exception):
     pass
 
 
-class _Stopped(Exception):
-    """A sibling range failed, so this one stopped early."""
+class _Stopped(SandboxError):
+    """A sibling range or part failed, so this one stopped early."""
 
 
 def _read_range_into(
@@ -108,32 +109,165 @@ def _read_parallel(rpc, session_id: str, path: str, size: int) -> bytes | None:
     return bytes(buf)
 
 
-def _overwrite_mode(info: FileInfo | None) -> int:
-    """Keeps an existing file's permission bits, which unary WriteFile preserves but the stream's temp-and-rename replaces."""
-    if info is None or info.is_dir:
-        return 0o644
-    return info.mode & 0o777
+def _large_write_target(resp) -> tuple[int, bool]:
+    """Return the mode a large write keeps and whether the server accepts parallel write parts.
+
+    The mode keeps an existing file's permission bits through the stream's temp-and-rename, as unary WriteFile does.
+    """
+    mode = 0o644 if not resp.exists or resp.is_dir else resp.mode & 0o777
+    return mode, resp.supports_parallel_file_writes
 
 
-def _write_chunks(data: bytes) -> Iterable[bytes]:
+def _write_chunks(data: bytes | memoryview) -> Iterable[bytes]:
     view = memoryview(data)
     for offset in range(0, len(view), _WRITE_STREAM_CHUNK_BYTES):
         yield bytes(view[offset : offset + _WRITE_STREAM_CHUNK_BYTES])
+
+
+def _stream_write(
+    rpc,
+    session_id: str,
+    path: str,
+    chunks: Iterable[bytes],
+    *,
+    mode: int = 0o644,
+    truncate: bool = True,
+    sync: bool = False,
+    privileged: bool = False,
+    part: tuple[str, int, int] | None = None,
+):
+    """Send one write stream on ``rpc``: a whole file, or one ``(upload_id, offset, total_size)`` part of a parallel write."""
+    sent = 0
+    sent_all = False
+    source_errors: list[Exception] = []
+    upload_id, offset, total_size = part or ("", 0, 0)
+
+    def requests():
+        nonlocal sent, sent_all
+        yield pb.WriteFileStreamRequest(
+            start=pb.WriteFileStreamStart(
+                session_id=session_id,
+                path=path,
+                mode=mode,
+                truncate=truncate,
+                sync=sync,
+                privileged=privileged,
+                upload_id=upload_id,
+                offset=offset,
+                total_size=total_size,
+            )
+        )
+        try:
+            for chunk in chunks:
+                if isinstance(chunk, str):
+                    chunk = chunk.encode()
+                sent += len(chunk)
+                yield pb.WriteFileStreamRequest(data=chunk)
+        except Exception as err:
+            source_errors.append(err)  # grpc reports only "Exception iterating requests!"
+            raise
+        sent_all = True
+
+    try:
+        resp = rpc.write_file_stream(requests())
+    except Exception as err:
+        if source_errors:
+            source = source_errors[0]
+            if isinstance(source, SandboxError):
+                raise source
+            raise SandboxError(str(source)) from source
+        raise map_write_error(err) from err
+    # An early OK would otherwise truncate silently; this only catches frames not yet handed to the transport.
+    if not sent_all:
+        raise StreamClosedError("server ended the write stream before all data was sent")
+    ensure_full_write(path, sent, resp.bytes_written)
+    return resp
+
+
+def _parallel_writes_unavailable(err: BaseException) -> bool:
+    return "does not support parallel file writes" in str(err)
+
+
+def _check_parallel_responses(path: str, upload_id: str, responses: list) -> str:
+    if any(resp.upload_id != upload_id for resp in responses):
+        return "unsupported"
+    committed = sum(1 for resp in responses if resp.committed)
+    # Fall back to one stream when no part committed: the upload was never renamed into place.
+    if committed == 0:
+        return "part-failed"
+    if committed != 1:
+        raise IncompleteWriteError(f"write incomplete: {path}: the sandbox did not commit the parallel write exactly once")
+    return "written"
+
+
+def _write_parallel(rpc, session_id: str, path: str, data: bytes, mode: int) -> str:
+    """Write ``data`` as concurrent parts that the sandbox assembles and renames into place.
+
+    Returns "written", or else "single-lane", "unsupported" or "part-failed" and the caller writes one stream.
+    "unsupported" means the sandbox wrote a part as the whole file, so the file must be written again; "part-failed"
+    means the upload was not committed, so the target is untouched.
+    """
+    lanes = getattr(rpc, "lanes", None)
+    rpcs = lanes(_parallel_read_lane_count(len(data))) if callable(lanes) else [rpc]
+    if len(rpcs) < 2:
+        return "single-lane"
+    upload_id = uuid.uuid4().hex
+    ranges = _parallel_read_ranges(len(data), len(rpcs))
+    view = memoryview(data)
+    stop = threading.Event()
+
+    def chunks(offset: int, end: int) -> Iterable[bytes]:
+        for chunk in _write_chunks(view[offset:end]):
+            if stop.is_set():
+                raise _Stopped("another part of the parallel write failed")
+            yield chunk
+
+    def write(lane, offset: int, end: int):
+        try:
+            return _stream_write(
+                lane, session_id, path, chunks(offset, end), mode=mode, part=(upload_id, offset, len(data))
+            )
+        except BaseException:
+            stop.set()
+            raise
+
+    with ThreadPoolExecutor(max_workers=len(ranges)) as pool:
+        futures = [pool.submit(write, lane, offset, end) for lane, (offset, end) in zip(rpcs, ranges)]
+        responses, errors = [], []
+        for future in futures:
+            try:
+                responses.append(future.result())
+            except Exception as err:
+                errors.append(err)
+    errors = [err for err in errors if not isinstance(err, _Stopped)] or errors
+    if errors:
+        return "unsupported" if _parallel_writes_unavailable(errors[0]) else "part-failed"
+    return _check_parallel_responses(path, upload_id, responses)
 
 
 class SandboxFS:
     def __init__(self, rpc, session_id: str) -> None:
         self._rpc = rpc
         self._session_id = session_id
+        # Set once this sandbox refused a parallel write, so later large writes use one stream.
+        self._parallel_writes_unavailable = False
 
     def write_bytes(self, path: str, data: bytes) -> None:
-        """Write content; above 32 MiB it goes over ``write_stream``."""
+        """Write content; above 32 MiB it is streamed, in parallel parts when the sandbox supports it."""
         if len(data) > MAX_UNARY_FILE_BYTES:
             try:
-                info = self.stat(path)
-            except FileNotFoundError:
-                info = None
-            self.write_stream(path, _write_chunks(data), mode=_overwrite_mode(info))
+                resp = self._rpc.stat(pb.StatRequest(session_id=self._session_id, path=path))
+            except Exception as err:
+                raise map_rpc_error(err) from err
+            mode, parallel = _large_write_target(resp)
+            # Only a server that advertises parts may get them: an older one writes each part as the whole file.
+            if parallel and not self._parallel_writes_unavailable:
+                outcome = _write_parallel(self._rpc, self._session_id, path, data, mode)
+                if outcome == "written":
+                    return
+                if outcome == "unsupported":
+                    self._parallel_writes_unavailable = True
+            self.write_stream(path, _write_chunks(data), mode=mode)
             return
         try:
             resp = self._rpc.write_file(pb.WriteFileRequest(session_id=self._session_id, path=path, content=data))
@@ -190,46 +324,9 @@ class SandboxFS:
         privileged: bool = False,
     ) -> None:
         """Streams chunks to path; ``privileged`` writes outside the workdir as root; setuid, setgid and sticky bits are never applied."""
-        sent = 0
-        sent_all = False
-        source_errors: list[Exception] = []
-
-        def requests():
-            nonlocal sent, sent_all
-            yield pb.WriteFileStreamRequest(
-                start=pb.WriteFileStreamStart(
-                    session_id=self._session_id,
-                    path=path,
-                    mode=mode,
-                    truncate=truncate,
-                    sync=sync,
-                    privileged=privileged,
-                )
-            )
-            try:
-                for chunk in chunks:
-                    if isinstance(chunk, str):
-                        chunk = chunk.encode()
-                    sent += len(chunk)
-                    yield pb.WriteFileStreamRequest(data=chunk)
-            except Exception as err:
-                source_errors.append(err)  # grpc reports only "Exception iterating requests!"
-                raise
-            sent_all = True
-
-        try:
-            resp = self._rpc.write_file_stream(requests())
-        except Exception as err:
-            if source_errors:
-                source = source_errors[0]
-                if isinstance(source, SandboxError):
-                    raise source
-                raise SandboxError(str(source)) from source
-            raise map_write_error(err) from err
-        # An early OK would otherwise truncate silently; this only catches frames not yet handed to the transport.
-        if not sent_all:
-            raise StreamClosedError("server ended the write stream before all data was sent")
-        ensure_full_write(path, sent, resp.bytes_written)
+        _stream_write(
+            self._rpc, self._session_id, path, chunks, mode=mode, truncate=truncate, sync=sync, privileged=privileged
+        )
 
     def upload(self, local_path: str | Path, remote_path: str, *, chunk_bytes: int = 1024 * 1024) -> None:
         path = Path(local_path)
