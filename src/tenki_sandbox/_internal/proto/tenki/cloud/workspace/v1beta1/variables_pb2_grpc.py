@@ -40,6 +40,16 @@ class WorkspaceVariablesServiceStub(object):
                 request_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.DeleteVariableRequest.SerializeToString,
                 response_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.DeleteVariableResponse.FromString,
                 _registered_method=True)
+        self.StartVariableImport = channel.unary_unary(
+                '/tenki.cloud.workspace.v1beta1.WorkspaceVariablesService/StartVariableImport',
+                request_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.StartVariableImportRequest.SerializeToString,
+                response_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.StartVariableImportResponse.FromString,
+                _registered_method=True)
+        self.GetVariableImport = channel.unary_unary(
+                '/tenki.cloud.workspace.v1beta1.WorkspaceVariablesService/GetVariableImport',
+                request_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.GetVariableImportRequest.SerializeToString,
+                response_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.GetVariableImportResponse.FromString,
+                _registered_method=True)
 
 
 class WorkspaceVariablesServiceServicer(object):
@@ -76,6 +86,18 @@ class WorkspaceVariablesServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def StartVariableImport(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetVariableImport(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_WorkspaceVariablesServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -103,6 +125,16 @@ def add_WorkspaceVariablesServiceServicer_to_server(servicer, server):
                     servicer.DeleteVariable,
                     request_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.DeleteVariableRequest.FromString,
                     response_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.DeleteVariableResponse.SerializeToString,
+            ),
+            'StartVariableImport': grpc.unary_unary_rpc_method_handler(
+                    servicer.StartVariableImport,
+                    request_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.StartVariableImportRequest.FromString,
+                    response_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.StartVariableImportResponse.SerializeToString,
+            ),
+            'GetVariableImport': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetVariableImport,
+                    request_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.GetVariableImportRequest.FromString,
+                    response_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.GetVariableImportResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -241,6 +273,60 @@ class WorkspaceVariablesService(object):
             '/tenki.cloud.workspace.v1beta1.WorkspaceVariablesService/DeleteVariable',
             tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.DeleteVariableRequest.SerializeToString,
             tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.DeleteVariableResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def StartVariableImport(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.cloud.workspace.v1beta1.WorkspaceVariablesService/StartVariableImport',
+            tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.StartVariableImportRequest.SerializeToString,
+            tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.StartVariableImportResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetVariableImport(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.cloud.workspace.v1beta1.WorkspaceVariablesService/GetVariableImport',
+            tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.GetVariableImportRequest.SerializeToString,
+            tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.GetVariableImportResponse.FromString,
             options,
             channel_credentials,
             insecure,
