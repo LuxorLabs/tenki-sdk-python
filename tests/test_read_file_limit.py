@@ -272,13 +272,13 @@ async def test_async_read_bytes_above_the_cap_over_grpc_reads_ranges_on_separate
 def test_read_bytes_falls_back_to_one_stream_when_the_file_size_changes():
     stream_reads = []
     assert _sync_read(None, stream_reads, size_delta=1) == OVER_CAP_CONTENT
-    assert stream_reads[-1][:2] == (0, 0)
+    assert [entry[:2] for entry in stream_reads].count((0, 0)) == 1
 
 
 async def test_async_read_bytes_falls_back_to_one_stream_when_the_file_size_changes():
     stream_reads = []
     assert await _async_read(None, stream_reads, size_delta=1) == OVER_CAP_CONTENT
-    assert stream_reads[-1][:2] == (0, 0)
+    assert [entry[:2] for entry in stream_reads].count((0, 0)) == 1
 
 
 @contextmanager
@@ -880,7 +880,7 @@ def test_read_bytes_raises_the_stream_error_when_the_fallback_also_fails():
     with pytest.raises(SandboxError, match="permission denied"):
         _sync_read(None, stream_reads, fail_streams=True)
     assert any(length for _, length, _ in stream_reads)
-    assert stream_reads[-1][1] == 0
+    assert [length for _, length, _ in stream_reads].count(0) == 1
 
 
 async def test_async_read_bytes_raises_the_stream_error_when_the_fallback_also_fails():
@@ -888,4 +888,4 @@ async def test_async_read_bytes_raises_the_stream_error_when_the_fallback_also_f
     with pytest.raises(SandboxError, match="permission denied"):
         await _async_read(None, stream_reads, fail_streams=True)
     assert any(length for _, length, _ in stream_reads)
-    assert stream_reads[-1][1] == 0
+    assert [length for _, length, _ in stream_reads].count(0) == 1
