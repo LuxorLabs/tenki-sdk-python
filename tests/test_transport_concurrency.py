@@ -30,7 +30,7 @@ def stream_target():
 
 
 def test_sync_transport_100_streams(stream_target):
-    channel, release = _acquire_shared_channel(f"http://{stream_target}")
+    channel, release = _acquire_shared_channel(f"http://{stream_target}", 0)
     try:
         call = channel.unary_stream("/test.Streams/Read")
 
@@ -44,7 +44,7 @@ def test_sync_transport_100_streams(stream_target):
 
 
 async def test_async_transport_100_streams(stream_target):
-    channel, release = acquire_async(stream_target, False)
+    channel, release = acquire_async(stream_target, False, 0)
     try:
         call = channel.unary_stream("/test.Streams/Read")
 

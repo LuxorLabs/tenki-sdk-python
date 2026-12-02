@@ -6,7 +6,16 @@ from typing import AsyncIterable, AsyncIterator, Iterable
 
 from .._convert import file_info
 from .._pb import pb
-from ..fs import MAX_UNARY_FILE_BYTES, _overwrite_mode, _write_chunks
+from ..fs import (
+    MAX_UNARY_FILE_BYTES,
+    _overwrite_mode,
+    _parallel_read_lane_count,
+    _parallel_read_ranges,
+    _parallel_read_size_ok,
+    _file_identity,
+    _SizeChanged,
+    _write_chunks,
+)
 from ..errors import FileNotFoundError, FileTooLargeError, SandboxError, StreamClosedError, ensure_full_write, map_rpc_error, map_write_error
 from ..models import FileInfo
 
@@ -18,6 +27,59 @@ async def _aiter_chunks(chunks: Iterable[bytes] | AsyncIterable[bytes]) -> Async
     else:
         for chunk in chunks:  # type: ignore[union-attr]
             yield chunk
+
+
+async def _read_range_into(rpc, session_id: str, path: str, size: int, buf: memoryview, offset: int, end: int) -> None:
+    at = offset
+    req = pb.ReadFileStreamRequest(session_id=session_id, path=path, offset=offset, length=end - offset)
+    async for frame in rpc.read_file_stream(req):
+        if frame.total_size != size or at + len(frame.data) > end:
+            raise _SizeChanged()
+        buf[at : at + len(frame.data)] = frame.data
+        at += len(frame.data)
+        if frame.eof:
+            break
+    if at != end:
+        raise _SizeChanged()
+
+
+async def _stat_identity(rpc, session_id: str, path: str) -> tuple[int, int] | None:
+    try:
+        return _file_identity(await rpc.stat(pb.StatRequest(session_id=session_id, path=path)))
+    except Exception:
+        return None
+
+
+async def _read_parallel(rpc, session_id: str, path: str, size: int) -> bytes | None:
+    """Read ``size`` bytes of ``path`` as byte ranges over several data-plane connections at once.
+
+    Returns None when a range failed, or the file changed during the read, so the caller can fall back to one stream.
+    """
+    # Each lane opens the path itself, so a replace between their opens would mix two versions of the file.
+    before = await _stat_identity(rpc, session_id, path)
+    if before is None or before[0] != size:
+        return None
+    lanes = getattr(rpc, "lanes", None)
+    rpcs = lanes(_parallel_read_lane_count(size)) if callable(lanes) else [rpc]
+    buf = bytearray(size)
+    view = memoryview(buf)
+    ranges = _parallel_read_ranges(size, len(rpcs))
+    tasks = [
+        asyncio.ensure_future(_read_range_into(lane, session_id, path, size, view, offset, end))
+        for lane, (offset, end) in zip(rpcs, ranges)
+    ]
+    try:
+        await asyncio.gather(*tasks)
+    except Exception:
+        return None
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        view.release()
+    if await _stat_identity(rpc, session_id, path) != before:
+        return None
+    return bytes(buf)
 
 
 class AsyncSandboxFS:
@@ -56,6 +118,10 @@ class AsyncSandboxFS:
             mapped = map_rpc_error(err)
             if not isinstance(mapped, FileTooLargeError):
                 raise mapped from err
+        if _parallel_read_size_ok(mapped.size_bytes):
+            content = await _read_parallel(await self._resolve_rpc(), self._session_id, path, mapped.size_bytes)
+            if content is not None:
+                return content
         return b"".join([chunk async for chunk in self.read_stream(path)])
 
     async def read_text(self, path: str, *, encoding: str = "utf-8") -> str:

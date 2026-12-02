@@ -58,16 +58,25 @@ class _DataPlaneEndpointHints:
                 self._condition.notify_all()
 
 
-def _acquire_shared_channel(endpoint: str):
+def lane_channel_options(lane: int) -> tuple:
+    """Channel options for a data-plane lane; lanes above 0 get their own connection to the host."""
+    if lane == 0:
+        return CHANNEL_OPTIONS
+    # grpc-core otherwise shares one subchannel (TCP connection) between channels to the same target.
+    return CHANNEL_OPTIONS + (("grpc.use_local_subchannel_pool", 1), ("luxor.data_plane_lane", lane))
+
+
+def _acquire_shared_channel(endpoint: str, lane: int):
     target, secure = grpc_target(endpoint)
-    key = (target, secure)
+    key = (target, secure, lane)
+    options = lane_channel_options(lane)
     with _shared_channels_lock:
         shared = _shared_channels.get(key)
         if shared is None:
             channel = (
-                grpc.secure_channel(target, grpc.ssl_channel_credentials(), options=CHANNEL_OPTIONS)
+                grpc.secure_channel(target, grpc.ssl_channel_credentials(), options=options)
                 if secure
-                else grpc.insecure_channel(target, options=CHANNEL_OPTIONS)
+                else grpc.insecure_channel(target, options=options)
             )
             shared = [channel, 0]
             _shared_channels[key] = shared
@@ -103,13 +112,13 @@ def warm_data_plane_endpoints(endpoints: Iterable[str]) -> None:
         if not endpoint.startswith("https://"):
             continue
         try:
-            key = grpc_target(endpoint)
+            key = (*grpc_target(endpoint), 0)
         except Exception:
             continue
         with _shared_channels_lock:
             if key in _shared_channels:
                 continue
-        channel, release = _acquire_shared_channel(endpoint)
+        channel, release = _acquire_shared_channel(endpoint, 0)
 
         def _warm(channel=channel, release=release) -> None:
             try:
@@ -313,16 +322,36 @@ class GrpcDataPlaneRPC:
         endpoint: str,
         credentials: DataPlaneCredentialManager,
         session_id: str = "",
+        lane: int = 0,
     ) -> None:
         from tenki_sandbox._internal.proto.tenki.sandbox.v1 import sandbox_pb2_grpc
 
         self.endpoint = endpoint
-        self._channel, self._release_channel = _acquire_shared_channel(endpoint)
+        self._channel, self._release_channel = _acquire_shared_channel(endpoint, lane)
         self._stub = sandbox_pb2_grpc.SandboxSessionDataPlaneServiceStub(self._channel)
         self._credentials = credentials
         self._session_id = session_id
+        self._lanes: list[GrpcDataPlaneRPC] = []
+        self._lanes_lock = threading.Lock()
+        self._closed = False
+
+    def lanes(self, count: int) -> list:
+        """This RPC followed by up to ``count - 1`` RPCs on their own connections to the same host."""
+        with self._lanes_lock:
+            if self._closed:
+                return [self]
+            while len(self._lanes) < count - 1:
+                self._lanes.append(
+                    GrpcDataPlaneRPC(self.endpoint, self._credentials, self._session_id, len(self._lanes) + 1)
+                )
+            return [self, *self._lanes[: count - 1]]
 
     def close(self) -> None:
+        with self._lanes_lock:
+            self._closed = True
+            lanes, self._lanes = self._lanes, []
+        for lane in lanes:
+            lane.close()
         self._release_channel()
 
     def ensure_serving(self, session_id: str, *, attempts: int = 24) -> None:

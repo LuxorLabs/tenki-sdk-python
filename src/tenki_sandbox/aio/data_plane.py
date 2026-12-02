@@ -17,6 +17,7 @@ from ..data_plane import (
     _validate_request_session,
     _wrap_frame,
     _wrap_unary_request,
+    lane_channel_options,
 )
 
 logger = logging.getLogger("tenki_sandbox")
@@ -76,18 +77,19 @@ class _AsyncDataPlaneEndpointHints:
             return endpoint
 
 
-def _acquire_shared_channel(target: str, secure: bool):
+def _acquire_shared_channel(target: str, secure: bool, lane: int):
     import grpc
 
     loop = asyncio.get_running_loop()
-    key = (loop, target, secure)
+    key = (loop, target, secure, lane)
+    options = lane_channel_options(lane)
     with _shared_channels_lock:
         shared = _shared_channels.get(key)
         if shared is None:
             channel = (
-                grpc.aio.secure_channel(target, grpc.ssl_channel_credentials(), options=CHANNEL_OPTIONS)
+                grpc.aio.secure_channel(target, grpc.ssl_channel_credentials(), options=options)
                 if secure
-                else grpc.aio.insecure_channel(target, options=CHANNEL_OPTIONS)
+                else grpc.aio.insecure_channel(target, options=options)
             )
             shared = [channel, 0]
             _shared_channels[key] = shared
@@ -127,9 +129,9 @@ def warm_data_plane_endpoints(endpoints) -> None:
         except Exception:
             continue
         with _shared_channels_lock:
-            if (loop, target, secure) in _shared_channels:
+            if (loop, target, secure, 0) in _shared_channels:
                 continue
-        channel, release = _acquire_shared_channel(target, secure)
+        channel, release = _acquire_shared_channel(target, secure, 0)
 
         async def _warm(channel=channel, release=release) -> None:
             try:
@@ -315,6 +317,7 @@ class AsyncGrpcDataPlaneRPC:
         endpoint: str,
         credentials: AsyncDataPlaneCredentialManager,
         session_id: str = "",
+        lane: int = 0,
     ) -> None:
         target, secure = grpc_target(endpoint)
         self.endpoint = endpoint
@@ -322,18 +325,34 @@ class AsyncGrpcDataPlaneRPC:
         self._secure = secure
         self._credentials = credentials
         self._session_id = session_id
+        self._lane = lane
+        self._lanes: list[AsyncGrpcDataPlaneRPC] = []
+        self._closed = False
         self._channel = None
         self._stub = None
         self._release_channel = None
 
+    def lanes(self, count: int) -> list:
+        """This RPC followed by up to ``count - 1`` RPCs on their own connections to the same host."""
+        if self._closed:
+            return [self]
+        while len(self._lanes) < count - 1:
+            self._lanes.append(
+                AsyncGrpcDataPlaneRPC(self.endpoint, self._credentials, self._session_id, len(self._lanes) + 1)
+            )
+        return [self, *self._lanes[: count - 1]]
+
     def _ensure_stub(self):
         if self._stub is None:
+            # A lane first used after close would take a pooled channel nothing releases.
+            if self._closed and self._lane:
+                raise RuntimeError("data-plane lane is closed")
             import grpc
 
             from tenki_sandbox._internal.proto.tenki.sandbox.v1 import sandbox_pb2_grpc
 
             self._channel, self._release_channel = _acquire_shared_channel(
-                self._target, self._secure
+                self._target, self._secure, self._lane
             )
             self._stub = sandbox_pb2_grpc.SandboxSessionDataPlaneServiceStub(
                 self._channel
@@ -341,6 +360,10 @@ class AsyncGrpcDataPlaneRPC:
         return self._stub
 
     async def close(self) -> None:
+        self._closed = True
+        lanes, self._lanes = self._lanes, []
+        for lane in lanes:
+            await lane.close()
         if self._release_channel is not None:
             release = self._release_channel
             self._release_channel = None

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Iterable
 
@@ -11,6 +13,99 @@ from .models import FileInfo
 # The data plane refuses unary ReadFile/WriteFile above this, so larger content goes over the stream RPCs.
 MAX_UNARY_FILE_BYTES = 32 << 20
 _WRITE_STREAM_CHUNK_BYTES = 1 << 20
+
+
+_PARALLEL_READ_LANES = 8
+_PARALLEL_READ_MIN_PART_BYTES = 8 << 20
+
+
+def _parallel_read_ranges(size: int, lanes: int) -> list[tuple[int, int]]:
+    part = -(-size // lanes)
+    return [(offset, min(size, offset + part)) for offset in range(0, size, part)]
+
+
+def _parallel_read_lane_count(size: int) -> int:
+    return max(1, min(_PARALLEL_READ_LANES, -(-size // _PARALLEL_READ_MIN_PART_BYTES)))
+
+
+# Larger files are read over one stream instead of allocating the size the sandbox reports up front.
+_PARALLEL_READ_MAX_BYTES = 1 << 30
+
+
+def _parallel_read_size_ok(size: int) -> bool:
+    return 0 < size <= _PARALLEL_READ_MAX_BYTES
+
+
+class _SizeChanged(Exception):
+    pass
+
+
+class _Stopped(Exception):
+    """A sibling range failed, so this one stopped early."""
+
+
+def _read_range_into(
+    rpc, session_id: str, path: str, size: int, buf: memoryview, offset: int, end: int, stop: threading.Event
+) -> None:
+    at = offset
+    req = pb.ReadFileStreamRequest(session_id=session_id, path=path, offset=offset, length=end - offset)
+    for frame in rpc.read_file_stream(req):
+        if stop.is_set():
+            raise _Stopped()
+        if frame.total_size != size or at + len(frame.data) > end:
+            raise _SizeChanged()
+        buf[at : at + len(frame.data)] = frame.data
+        at += len(frame.data)
+        if frame.eof:
+            break
+    if at != end:
+        raise _SizeChanged()
+
+
+def _file_identity(stat_response) -> tuple[int, int] | None:
+    return (stat_response.size, stat_response.modified_unix_ns) if stat_response.exists else None
+
+
+def _stat_identity(rpc, session_id: str, path: str) -> tuple[int, int] | None:
+    try:
+        return _file_identity(rpc.stat(pb.StatRequest(session_id=session_id, path=path)))
+    except Exception:
+        return None
+
+
+def _read_parallel(rpc, session_id: str, path: str, size: int) -> bytes | None:
+    """Read ``size`` bytes of ``path`` as byte ranges over several data-plane connections at once.
+
+    Returns None when a range failed, or the file changed during the read, so the caller can fall back to one stream.
+    """
+    # Each lane opens the path itself, so a replace between their opens would mix two versions of the file.
+    before = _stat_identity(rpc, session_id, path)
+    if before is None or before[0] != size:
+        return None
+    lanes = getattr(rpc, "lanes", None)
+    rpcs = lanes(_parallel_read_lane_count(size)) if callable(lanes) else [rpc]
+    buf = bytearray(size)
+    view = memoryview(buf)
+    ranges = _parallel_read_ranges(size, len(rpcs))
+    stop = threading.Event()
+
+    def read(lane, offset: int, end: int) -> bool:
+        try:
+            _read_range_into(lane, session_id, path, size, view, offset, end, stop)
+            return True
+        except Exception:
+            stop.set()
+            return False
+
+    try:
+        with ThreadPoolExecutor(max_workers=len(ranges)) as pool:
+            futures = [pool.submit(read, lane, offset, end) for lane, (offset, end) in zip(rpcs, ranges)]
+        complete = all(future.result() for future in futures)
+    finally:
+        view.release()
+    if not complete or _stat_identity(rpc, session_id, path) != before:
+        return None
+    return bytes(buf)
 
 
 def _overwrite_mode(info: FileInfo | None) -> int:
@@ -58,6 +153,10 @@ class SandboxFS:
             mapped = map_rpc_error(err)
             if not isinstance(mapped, FileTooLargeError):
                 raise mapped from err
+        if _parallel_read_size_ok(mapped.size_bytes):
+            content = _read_parallel(self._rpc, self._session_id, path, mapped.size_bytes)
+            if content is not None:
+                return content
         return b"".join(self.read_stream(path))
 
     def read_text(self, path: str, *, encoding: str = "utf-8") -> str:
