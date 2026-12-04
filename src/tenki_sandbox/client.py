@@ -175,7 +175,7 @@ class Client:
     ) -> Sandbox:
         """Create a sandbox.
 
-        ``cpu_cores`` is 1-128 and ``memory_mb`` is 128-524288 MiB and must be even;
+        ``cpu_cores`` is 1-128 and ``memory_mb`` is 256-524288 MiB and must be even;
         the workspace's size limit may be lower.
         ``disk_size_gb`` is 5-100 GiB: a create with no ``image``, ``snapshot_id`` or
         ``from_template_spec`` defaults to 5, while one with a source inherits

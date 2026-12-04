@@ -518,3 +518,10 @@ def test_new_error_types_still_match_previous_handlers(code, details, old):
 def test_unavailable_stays_retryable():
     assert map_rpc_error(FakeRpcError("UNAVAILABLE", "ssh endpoint unavailable")).retryable
     assert map_rpc_error(FakeRpcError("UNAVAILABLE", "upstream connect error")).retryable
+
+
+def test_validate_create_resources_rejects_memory_below_floor():
+    tenki_sandbox.validate_create_resources(cpu_cores=1, memory_mb=256, disk_size_gb=None)
+
+    with pytest.raises(InvalidResourceConfigError, match="memory_mb must be between 256 and 524288"):
+        tenki_sandbox.validate_create_resources(cpu_cores=1, memory_mb=128, disk_size_gb=None)
