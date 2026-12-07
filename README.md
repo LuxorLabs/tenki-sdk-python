@@ -679,6 +679,18 @@ preview = client.preview_urls.create(
 )
 ```
 
+## Usage and limits
+
+```python
+usage = client.get_usage()
+vcpus = next((limit for limit in usage if limit.key == "max_concurrent_vcpus"), None)
+if vcpus and vcpus.max is not None:
+    print(f"{vcpus.current} of {vcpus.max} vCPUs in use")
+```
+
+Concurrent compute is reported as `max_concurrent_vcpus` (a count) and `max_concurrent_memory` (bytes) when the
+Workspace has those limits. `max_concurrent_jobs` is still returned for older clients; prefer the compute entries.
+
 ## Registry
 
 Delete an untagged, non-latest, unshared registry version by image and snapshot

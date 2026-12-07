@@ -640,6 +640,13 @@ class Client:
             raise map_rpc_error(err) from err
 
     def get_usage(self) -> list[WorkspaceUsageLimit]:
+        """Current usage against the workspace's limits.
+
+        Concurrent compute is reported as ``max_concurrent_vcpus`` (a count) and
+        ``max_concurrent_memory`` (bytes) when the workspace has those limits. Check
+        them before creating a sandbox to show a "limit reached" state up front.
+        ``max_concurrent_jobs`` is still returned for older clients.
+        """
         req = pb.GetWorkspaceSandboxUsageRequest()
         try:
             resp = self._rpc.get_workspace_sandbox_usage(req)

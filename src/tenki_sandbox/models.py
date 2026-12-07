@@ -813,11 +813,16 @@ class TunnelTermination:
 
 @dataclass(frozen=True)
 class WorkspaceUsageLimit:
-    """One usage dimension for a workspace (e.g. active sessions, snapshots).
+    """One usage dimension for a workspace (e.g. concurrent vCPUs, storage).
 
     ``current`` counts resources holding live VMs (paused sessions excluded,
     matching how the concurrency quota is enforced on create); ``max`` is the
     effective limit, or ``None`` when unlimited / not set.
+
+    Concurrent compute is reported as ``max_concurrent_vcpus`` (a count) and
+    ``max_concurrent_memory`` (bytes) when the workspace has those limits.
+    ``max_concurrent_jobs`` is still returned for older clients; prefer the
+    compute entries.
     """
 
     key: str

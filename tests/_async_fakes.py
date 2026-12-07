@@ -185,6 +185,20 @@ class FakeControlRPC:
                     help_text="live VMs",
                 ),
                 pb.WorkspaceSandboxUsageLimit(
+                    key="max_concurrent_vcpus",
+                    label="Concurrent vCPUs",
+                    unit=pb.SANDBOX_USAGE_UNIT_COUNT,
+                    current=12,
+                    max=250,
+                ),
+                pb.WorkspaceSandboxUsageLimit(
+                    key="max_concurrent_memory",
+                    label="Concurrent memory",
+                    unit=pb.SANDBOX_USAGE_UNIT_BYTES,
+                    current=24 * 1024**3,
+                    max=500 * 1024**3,
+                ),
+                pb.WorkspaceSandboxUsageLimit(
                     key="snapshot_storage",
                     label="Snapshot storage",
                     unit=pb.SANDBOX_USAGE_UNIT_BYTES,

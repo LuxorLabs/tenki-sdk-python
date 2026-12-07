@@ -1287,6 +1287,8 @@ async def test_async_get_usage():
     assert req.workspace_id == ""
     assert [(l.key, l.unit, l.current, l.max) for l in limits] == [
         ("max_concurrent_jobs", "count", 2, 10),
+        ("max_concurrent_vcpus", "count", 12, 250),
+        ("max_concurrent_memory", "bytes", 24 * 1024**3, 500 * 1024**3),
         ("snapshot_storage", "bytes", 1024, None),  # unset max -> None (unlimited)
     ]
 
