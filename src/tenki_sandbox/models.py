@@ -540,6 +540,8 @@ class Snapshot:
     disk_size_gb: int = 0
     raw_image_available: bool = False
     has_runtime_secrets: bool = False
+    # Last upload error; it can be set while durability_state is still DURABLE_CEPH.
+    propagation_error: str = ""
 
 
 @dataclass(frozen=True)

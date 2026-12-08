@@ -9,6 +9,7 @@ import pytest
 from tenki_sandbox import (
     AsyncClient,
     SnapshotFailedError,
+    SnapshotNotDurableError,
     SnapshotNotFoundError,
     SnapshotWaitTimeoutError,
     VolumeNotFoundError,
@@ -170,6 +171,173 @@ async def test_async_snapshot_wait_ready_notices_readiness_within_one_short_poll
     await AsyncClient(rpc=BecomesReadyRPC()).snapshots.wait_ready("snap-1", timeout=30)
     assert set(sleeps) == {0.1}
     assert now - ready_at <= 0.1 + 1e-9
+
+
+def _durability_rpc(**fields):
+    class DurabilityRPC(FakeControlRPC):
+        async def get_snapshot(self, req):
+            return pb.GetSnapshotResponse(
+                snapshot=pb.Snapshot(id=req.snapshot_id, **fields)
+            )
+
+    return DurabilityRPC()
+
+
+async def test_async_snapshot_wait_durable_returns_when_durable():
+    rpc = _durability_rpc(
+        state=pb.SNAPSHOT_STATE_READY,
+        durability_state=pb.SNAPSHOT_DURABILITY_STATE_DURABLE,
+    )
+    snap = await AsyncClient(rpc=rpc).snapshots.wait_durable("snap-1", timeout=5)
+    assert snap.durability_state == "DURABLE"
+
+
+async def test_async_snapshot_wait_durable_raises_on_propagation_failed():
+    rpc = _durability_rpc(
+        state=pb.SNAPSHOT_STATE_READY,
+        durability_state=pb.SNAPSHOT_DURABILITY_STATE_PROPAGATION_FAILED,
+    )
+    with pytest.raises(SnapshotNotDurableError):
+        await AsyncClient(rpc=rpc).snapshots.wait_durable("snap-1", timeout=5)
+
+
+async def test_async_snapshot_wait_durable_raises_on_unspecified_ready():
+    rpc = _durability_rpc(
+        state=pb.SNAPSHOT_STATE_READY,
+        durability_state=pb.SNAPSHOT_DURABILITY_STATE_UNSPECIFIED,
+    )
+    with pytest.raises(SnapshotNotDurableError, match="unspecified"):
+        await AsyncClient(rpc=rpc).snapshots.wait_durable("snap-1", timeout=5)
+
+
+async def test_async_snapshot_wait_durable_reports_failure_reason():
+    rpc = _durability_rpc(
+        state=pb.SNAPSHOT_STATE_FAILED,
+        durability_state=pb.SNAPSHOT_DURABILITY_STATE_LOCAL_READY,
+        failure_reason="disk full",
+    )
+    with pytest.raises(SnapshotFailedError, match="disk full") as excinfo:
+        await AsyncClient(rpc=rpc).snapshots.wait_durable("snap-1", timeout=5)
+    assert excinfo.value.failure_reason == "disk full"
+    assert isinstance(excinfo.value, RuntimeError)
+
+
+class UploadSnapshotRPC(FakeControlRPC):
+    """Answers each get with the next of `answers`, then with a DURABLE snapshot."""
+
+    def __init__(self, *answers):
+        super().__init__()
+        self.answers = list(answers)
+
+    async def get_snapshot(self, req):
+        self._record("get_snapshot", req)
+        fields = (
+            self.answers.pop(0)
+            if self.answers
+            else dict(
+                state=pb.SNAPSHOT_STATE_READY,
+                durability_state=pb.SNAPSHOT_DURABILITY_STATE_DURABLE,
+            )
+        )
+        return pb.GetSnapshotResponse(
+            snapshot=pb.Snapshot(id=req.snapshot_id, **fields)
+        )
+
+
+async def test_async_snapshot_wait_durable_waits_through_the_upload(monkeypatch):
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda _seconds: real_sleep(0))
+    rpc = UploadSnapshotRPC(
+        dict(
+            state=pb.SNAPSHOT_STATE_READY,
+            durability_state=pb.SNAPSHOT_DURABILITY_STATE_LOCAL_READY,
+        ),
+        dict(
+            state=pb.SNAPSHOT_STATE_READY,
+            durability_state=pb.SNAPSHOT_DURABILITY_STATE_DURABLE_CEPH,
+        ),
+    )
+    snap = await AsyncClient(rpc=rpc).snapshots.wait_durable("snap-1", timeout=30)
+    assert snap.durability_state == "DURABLE"
+    assert len(rpc.requests["get_snapshot"]) == 3
+
+
+@pytest.mark.parametrize(
+    ("answer", "error", "match"),
+    [
+        pytest.param(
+            dict(
+                state=pb.SNAPSHOT_STATE_READY,
+                durability_state=pb.SNAPSHOT_DURABILITY_STATE_DURABLE_CEPH,
+                propagation_error="r2 upload: access denied",
+            ),
+            SnapshotNotDurableError,
+            "upload failed: r2 upload: access denied",
+            id="upload-failed-on-cluster-storage",
+        ),
+        pytest.param(
+            dict(
+                state=pb.SNAPSHOT_STATE_FAILED,
+                durability_state=pb.SNAPSHOT_DURABILITY_STATE_PROPAGATION_FAILED,
+                failure_reason="disk full",
+            ),
+            SnapshotFailedError,
+            "disk full",
+            id="failed-snapshot-with-failed-upload",
+        ),
+        pytest.param(
+            dict(
+                state=pb.SNAPSHOT_STATE_DELETING,
+                durability_state=pb.SNAPSHOT_DURABILITY_STATE_DURABLE,
+            ),
+            SnapshotNotFoundError,
+            None,
+            id="deleting-durable-snapshot",
+        ),
+        pytest.param(
+            dict(
+                state=pb.SNAPSHOT_STATE_DELETED,
+                durability_state=pb.SNAPSHOT_DURABILITY_STATE_DURABLE,
+            ),
+            SnapshotNotFoundError,
+            None,
+            id="deleted-durable-snapshot",
+        ),
+    ],
+)
+async def test_async_snapshot_wait_durable_stops_on_first_poll(
+    monkeypatch, answer, error, match
+):
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda _seconds: real_sleep(0))
+    rpc = UploadSnapshotRPC(answer)
+    with pytest.raises(error, match=match):
+        await AsyncClient(rpc=rpc).snapshots.wait_durable("snap-1", timeout=30)
+    assert len(rpc.requests["get_snapshot"]) == 1
+
+
+async def test_async_snapshot_wait_durable_timeout_explains_how_to_keep_waiting(monkeypatch):
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda _seconds: real_sleep(0))
+    rpc = _durability_rpc(
+        state=pb.SNAPSHOT_STATE_READY,
+        durability_state=pb.SNAPSHOT_DURABILITY_STATE_DURABLE_CEPH,
+    )
+    with pytest.raises(
+        SnapshotWaitTimeoutError, match=r"wait_durable\('snap-1'\)"
+    ) as excinfo:
+        await AsyncClient(rpc=rpc).snapshots.wait_durable("snap-1", timeout=0.01)
+    assert isinstance(excinfo.value, TimeoutError)
+
+
+async def test_async_snapshot_exposes_propagation_error():
+    rpc = _durability_rpc(
+        state=pb.SNAPSHOT_STATE_READY,
+        durability_state=pb.SNAPSHOT_DURABILITY_STATE_DURABLE_CEPH,
+        propagation_error="r2 upload: access denied",
+    )
+    snap = await AsyncClient(rpc=rpc).snapshots.get("snap-1")
+    assert snap.propagation_error == "r2 upload: access denied"
 
 
 async def test_async_template_build_forwards_environment_and_secrets():

@@ -124,6 +124,13 @@ A `LOCAL_READY` pause snapshot resumes on the host that captured it.
 `DURABLE_CEPH` snapshots can resume on a capability-matched host in the same datacenter while R2 replication continues.
 `DURABLE` snapshots are portable to eligible hosts.
 
+`snapshot.durability_state` reports which of these a snapshot has reached, and `snapshot.propagation_error` holds the last upload error.
+`client.snapshots.wait_durable(snapshot_id)` returns once it is `DURABLE`.
+It raises `SnapshotNotDurableError` if the upload ends without getting there, such as a `DURABLE_CEPH` snapshot with a `propagation_error`.
+It raises `SnapshotFailedError` if the snapshot itself failed, and `SnapshotNotFoundError` if it was deleted.
+If `timeout` (300 seconds by default) passes first, it raises `SnapshotWaitTimeoutError`; the upload is not cancelled, so call `wait_durable` again to keep waiting.
+`SnapshotFailedError` is also a `RuntimeError`, and `SnapshotWaitTimeoutError` is also a `TimeoutError`, the types that earlier versions raised.
+
 `allow_inbound` and `allow_outbound` both default to `True` on `create()`, so a new sandbox reaches the
 internet and can expose ports without passing either argument. Both are create-time settings and cannot be
 changed on an existing sandbox; `sandbox.info.inbound_enabled` / `sandbox.info.outbound_enabled` report what

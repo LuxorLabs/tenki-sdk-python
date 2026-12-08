@@ -399,26 +399,32 @@ class AsyncSnapshots:
                     raise
                 await asyncio.sleep(2)
                 continue
+            if snap.state == "FAILED":
+                msg = f"snapshot {snapshot_id} failed"
+                if snap.failure_reason:
+                    msg += f": {snap.failure_reason}"
+                raise SnapshotFailedError(msg, failure_reason=snap.failure_reason)
+            if snap.state in {"DELETED", "DELETING"}:
+                raise SnapshotNotFoundError(snapshot_id)
             if snap.durability_state == "DURABLE":
                 return snap
             if snap.durability_state == "PROPAGATION_FAILED":
                 raise SnapshotNotDurableError(
                     f"snapshot {snapshot_id} durability propagation failed"
                 )
+            if snap.durability_state == "DURABLE_CEPH" and snap.propagation_error:
+                raise SnapshotNotDurableError(
+                    f"snapshot {snapshot_id} is on cluster storage but its upload failed: "
+                    f"{snap.propagation_error}"
+                )
             if snap.durability_state == "UNSPECIFIED" and snap.state == "READY":
                 raise SnapshotNotDurableError(
                     f"snapshot {snapshot_id} has unspecified durability state; may predate durability tracking"
                 )
-            if snap.state == "FAILED":
-                msg = f"snapshot {snapshot_id} failed"
-                if snap.failure_reason:
-                    msg += f": {snap.failure_reason}"
-                raise RuntimeError(msg)
-            if snap.state in {"DELETED", "DELETING"}:
-                raise SnapshotNotFoundError(snapshot_id)
             await asyncio.sleep(2)
-        raise TimeoutError(
-            f"timeout waiting for snapshot {snapshot_id} to become durable"
+        raise SnapshotWaitTimeoutError(
+            f"timeout waiting for snapshot {snapshot_id} to become durable; "
+            f"call wait_durable({snapshot_id!r}) to keep waiting"
         )
 
     async def delete(self, snapshot_id: str) -> Snapshot:

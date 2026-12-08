@@ -472,6 +472,7 @@ def snapshot(proto) -> Snapshot:
         disk_size_gb=proto.disk_size_gb,
         raw_image_available=proto.raw_image_available,
         has_runtime_secrets=proto.has_runtime_secrets,
+        propagation_error=proto.propagation_error,
     )
 
 

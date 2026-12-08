@@ -30,6 +30,7 @@ def _snap(
     name=None,
     failure_reason="",
     raw_image_available=False,
+    propagation_error="",
 ) -> pb.Snapshot:
     s = pb.Snapshot(
         id=snapshot_id,
@@ -38,6 +39,7 @@ def _snap(
         failure_reason=failure_reason,
         durability_state=durability_state,
         raw_image_available=raw_image_available,
+        propagation_error=propagation_error,
     )
     if name is not None:
         s.name = name
@@ -239,8 +241,10 @@ def test_wait_durable_raises_on_failed_state():
         durability_state=pb.SNAPSHOT_DURABILITY_STATE_LOCAL_READY,
         failure_reason="disk full",
     )
-    with pytest.raises(RuntimeError, match="disk full"):
+    with pytest.raises(SnapshotFailedError, match="disk full") as excinfo:
         Client(rpc=rpc).snapshots.wait_durable("snap-1", timeout=5)
+    assert excinfo.value.failure_reason == "disk full"
+    assert isinstance(excinfo.value, RuntimeError)
 
 
 def test_wait_durable_raises_on_deleted():
@@ -251,6 +255,107 @@ def test_wait_durable_raises_on_deleted():
     )
     with pytest.raises(SnapshotNotFoundError):
         Client(rpc=rpc).snapshots.wait_durable("snap-1", timeout=5)
+
+
+class UploadRPC(FakeRPC):
+    """Answers each get with the next of `answers`, then with a DURABLE snapshot."""
+
+    def __init__(self, *answers):
+        super().__init__()
+        self.answers = list(answers)
+        self.gets = 0
+
+    def get_snapshot(self, req):
+        self.gets += 1
+        return pb.GetSnapshotResponse(
+            snapshot=self.answers.pop(0) if self.answers else _snap()
+        )
+
+
+def test_wait_durable_waits_through_the_upload(monkeypatch):
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    rpc = UploadRPC(
+        _snap(durability_state=pb.SNAPSHOT_DURABILITY_STATE_LOCAL_READY),
+        _snap(durability_state=pb.SNAPSHOT_DURABILITY_STATE_DURABLE_CEPH),
+    )
+    snap = Client(rpc=rpc).snapshots.wait_durable("snap-1", timeout=30)
+    assert snap.durability_state == "DURABLE"
+    assert rpc.gets == 3
+
+
+@pytest.mark.parametrize(
+    ("answer", "error", "match"),
+    [
+        pytest.param(
+            _snap(
+                durability_state=pb.SNAPSHOT_DURABILITY_STATE_DURABLE_CEPH,
+                propagation_error="r2 upload: access denied",
+            ),
+            SnapshotNotDurableError,
+            "upload failed: r2 upload: access denied",
+            id="upload-failed-on-cluster-storage",
+        ),
+        pytest.param(
+            _snap(
+                state=pb.SNAPSHOT_STATE_FAILED,
+                durability_state=pb.SNAPSHOT_DURABILITY_STATE_PROPAGATION_FAILED,
+                failure_reason="disk full",
+            ),
+            SnapshotFailedError,
+            "disk full",
+            id="failed-snapshot-with-failed-upload",
+        ),
+        pytest.param(
+            _snap(
+                state=pb.SNAPSHOT_STATE_DELETING,
+                durability_state=pb.SNAPSHOT_DURABILITY_STATE_DURABLE,
+            ),
+            SnapshotNotFoundError,
+            None,
+            id="deleting-durable-snapshot",
+        ),
+        pytest.param(
+            _snap(
+                state=pb.SNAPSHOT_STATE_DELETED,
+                durability_state=pb.SNAPSHOT_DURABILITY_STATE_DURABLE,
+            ),
+            SnapshotNotFoundError,
+            None,
+            id="deleted-durable-snapshot",
+        ),
+    ],
+)
+def test_wait_durable_stops_on_first_poll(monkeypatch, answer, error, match):
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    rpc = UploadRPC(answer)
+    with pytest.raises(error, match=match):
+        Client(rpc=rpc).snapshots.wait_durable("snap-1", timeout=30)
+    assert rpc.gets == 1
+
+
+def test_wait_durable_timeout_explains_how_to_keep_waiting(monkeypatch):
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    rpc = FakeRPC()
+    rpc._get_snap = _snap(
+        state=pb.SNAPSHOT_STATE_READY,
+        durability_state=pb.SNAPSHOT_DURABILITY_STATE_DURABLE_CEPH,
+    )
+    with pytest.raises(
+        SnapshotWaitTimeoutError, match=r"wait_durable\('snap-1'\)"
+    ) as excinfo:
+        Client(rpc=rpc).snapshots.wait_durable("snap-1", timeout=0.01)
+    assert isinstance(excinfo.value, TimeoutError)
+
+
+def test_snapshot_exposes_propagation_error():
+    rpc = FakeRPC()
+    rpc._get_snap = _snap(
+        durability_state=pb.SNAPSHOT_DURABILITY_STATE_DURABLE_CEPH,
+        propagation_error="r2 upload: access denied",
+    )
+    snap = Client(rpc=rpc).snapshots.get("snap-1")
+    assert snap.durability_state == "DURABLE_CEPH"
+    assert snap.propagation_error == "r2 upload: access denied"
 
 
 def test_wait_durable_model_fields():
