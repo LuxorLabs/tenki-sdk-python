@@ -251,6 +251,7 @@ class AsyncSnapshots:
         expires_at: datetime | None = None,
         async_: bool = False,
     ) -> Snapshot:
+        """Without async_, return once the snapshot is READY; call wait_durable before publishing it to the registry."""
         req = pb.CreateSnapshotRequest(session_id=session_id)
         if name:
             req.name = name

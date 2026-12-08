@@ -525,6 +525,7 @@ class Snapshot:
     name: str | None = None
     workspace_id: str | None = None
     size_bytes: int = 0
+    # May be 0 until durability_state is DURABLE.
     compressed_bytes: int = 0
     memory_bytes: int = 0
     base_image_id: str = ""
