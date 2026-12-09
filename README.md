@@ -622,6 +622,11 @@ snapshot = sb.snapshot(name="after-setup")
 restored = client.create(snapshot_id=snapshot.id)
 ```
 
+To return as soon as the create is accepted, while the snapshot is still `CREATING`, call `client.snapshots.create_async(sb.id)`.
+A capture that fails after that point is reported by the wait, as `SnapshotFailedError`, and not by `create_async`.
+`client.snapshots.wait_ready(snapshot.id)` returns once the snapshot is `READY` and can be restored.
+`client.snapshots.wait_durable(snapshot.id)` returns later, once its upload is `DURABLE`.
+
 ## Forking a sandbox
 
 `sb.fork()` snapshots a running sandbox and starts new sandboxes that continue from its memory and disk while the source keeps running.
