@@ -119,7 +119,7 @@ async def test_async_read_bytes_above_the_cap_falls_back_to_the_stream():
     assert await AsyncSandboxFS(resolve, SESSION_ID).read_bytes("big.bin") == STREAMED_CONTENT
 
 
-# The server-side unary cap (backend sandbox.MaxUnaryFileBytes); grpc-core receives only 4 MiB by default.
+# The server-side unary cap (backend guestcontract.MaxUnaryFileBytes); grpc-core receives only 4 MiB by default.
 UNARY_CAP_BYTES = 32 << 20
 OVER_CAP_CONTENT = bytes(range(256)) * ((UNARY_CAP_BYTES + (3 << 20)) // 256)
 
