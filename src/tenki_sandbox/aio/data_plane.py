@@ -433,10 +433,31 @@ class AsyncGrpcDataPlaneRPC:
         resp = await method(self._wrap(name, request), metadata=metadata, **kwargs)
         return resp.response
 
-    async def _call_stream(self, name: str, rpc_name: str, request, kwargs: dict):
+    def _call_stream(self, name: str, rpc_name: str, request, kwargs: dict) -> "_AsyncUnwrappedStream":
         metadata = self._auth_metadata(kwargs, request)
         method = getattr(self._ensure_stub(), rpc_name)
-        field = _unwrap_field(name)
         call = method(self._wrap(name, request), metadata=metadata, **kwargs)
-        async for item in call:
-            yield getattr(item, field)
+        return _AsyncUnwrappedStream(call, _unwrap_field(name))
+
+
+class _AsyncUnwrappedStream:
+    """Yields each message's payload field; cancel() reaches the gRPC call so a consumer can bound the stream."""
+
+    def __init__(self, call, field: str) -> None:
+        self._call = call
+        self._items = call.__aiter__()
+        self._field = field
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        return getattr(await self._items.__anext__(), self._field)
+
+    def cancel(self) -> None:
+        cancel = getattr(self._call, "cancel", None)
+        if callable(cancel):
+            cancel()
+
+    async def aclose(self) -> None:
+        self.cancel()

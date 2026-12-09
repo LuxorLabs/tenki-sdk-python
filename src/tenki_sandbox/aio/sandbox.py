@@ -17,6 +17,9 @@ from .._pb import pb
 from .._time import duration, seconds
 from ..client import _normalize_tags
 from ..errors import (
+    FILE_USER_UNSUPPORTED,
+    RUN_AS_USER_UNSUPPORTED,
+    CapabilityUnavailableError,
     CommandTimeoutError,
     PauseFailedError,
     PauseWaitCancelledError,
@@ -74,9 +77,11 @@ from .data_plane import (
     AsyncDataPlaneCredentialManager,
     AsyncGrpcDataPlaneRPC,
     _AsyncDataPlaneEndpointHints,
+    _credential_error_is_retryable,
 )
 from .fs import AsyncSandboxFS
 from .git import AsyncSandboxGit
+from ..process import _DATA_PLANE_READY_TIMEOUT, check_run_user
 from .process import AsyncProcess
 
 
@@ -100,6 +105,9 @@ class AsyncSandbox:
         self._data_plane_endpoint_hints = _AsyncDataPlaneEndpointHints()
         self._data_plane_lock = asyncio.Lock()
         self._data_plane_credentials: AsyncDataPlaneCredentialManager | None = None
+        # The current credential's word that the sandbox's host honours a named exec user.
+        self._run_as_user_supported = False
+        self._file_user_supported = False
         self._data_plane_rpc: AsyncGrpcDataPlaneRPC | None = None
         self._data_plane_verified = False
         self._data_plane_from_hint = False
@@ -116,7 +124,7 @@ class AsyncSandbox:
         self._bind_data_plane(
             data_plane_endpoint, data_plane_credential, data_plane_route_status
         )
-        self.fs = AsyncSandboxFS(self._session_rpc, info.id)
+        self.fs = AsyncSandboxFS(self._session_rpc, info.id, self._require_file_user)
         self.git = AsyncSandboxGit(self)
 
     def _bind_data_plane(
@@ -168,6 +176,9 @@ class AsyncSandbox:
         # Skips FAILED and may replace an existing rpc, so it awaits close().
         if route_status == pb.DATA_PLANE_ROUTE_STATUS_FAILED:
             return
+        if credential is not None:
+            self._run_as_user_supported = bool(credential.run_as_user_supported)
+            self._file_user_supported = bool(credential.file_user_supported)
         endpoint = (endpoint or "").strip()
         async with self._data_plane_lock:
             if self._data_plane_closed:
@@ -270,21 +281,82 @@ class AsyncSandbox:
             self._data_plane_credentials.ensure_scheduled()
         return self._data_plane_rpc
 
-    async def _renew_data_plane(self) -> str:
+    async def _require_run_as_user(self) -> None:
+        await self._require_host_support("_run_as_user_supported", RUN_AS_USER_UNSUPPORTED, "run")
+
+    async def _require_file_user(self, user: str | None) -> None:
+        """Refuses a file call that names a user when the host would act on it as the session user."""
+        if user:
+            await self._require_host_support("_file_user_supported", FILE_USER_UNSUPPORTED, "file")
+
+    async def _require_host_support(self, flag: str, message: str, primitive: str) -> None:
+        """Refuses a named user before anything runs when the host would ignore it.
+
+        A credential minted before placement says no, so it renews, waiting out a session that is still being placed
+        (an error the engine marks retryable, or a NOT_READY route) the way the Go and TypeScript SDKs do.
+        """
+        if self._data_plane_closed:
+            raise RuntimeError("sandbox session handle closed or released")
+        if getattr(self, flag):
+            return
+        deadline = time.monotonic() + _DATA_PLANE_READY_TIMEOUT
+        attempt = 0
+        while True:
+            try:
+                resp = await self._renew_data_plane_response()
+            except Exception as err:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not _credential_error_is_retryable(err):
+                    raise
+            else:
+                if self._data_plane_closed:
+                    raise RuntimeError("sandbox session handle closed or released")
+                if getattr(self, flag):
+                    return
+                status = resp.route_status if resp is not None else pb.DATA_PLANE_ROUTE_STATUS_UNSPECIFIED
+                if status == pb.DATA_PLANE_ROUTE_STATUS_FAILED:
+                    raise RuntimeError(
+                        "sandbox data-plane endpoint unavailable "
+                        f"(route status {pb.DataPlaneRouteStatus.Name(status)})"
+                    )
+                # The engine's own answer, not a remembered endpoint hint: NOT_READY with none means still placing.
+                placing = (
+                    status == pb.DATA_PLANE_ROUTE_STATUS_NOT_READY
+                    and not resp.data_plane_endpoint.strip()
+                )
+                if not placing:
+                    raise CapabilityUnavailableError(message, primitive=primitive)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError(
+                        "sandbox data-plane endpoint unavailable "
+                        f"(route status {pb.DataPlaneRouteStatus.Name(status)} after waiting for placement)"
+                    )
+            attempt += 1
+            await asyncio.sleep(min(0.05 * attempt, 0.75, max(remaining, 0)))
+
+    async def _renew_data_plane_response(self):
+        """Mints a credential and applies it; None when the client has no credential RPC."""
         try:
             resp = await self._client._rpc.create_session_credential(
                 pb.CreateSessionCredentialRequest(session_id=self.id)
             )
         except AttributeError:
-            return ""
+            return None
         except Exception as err:
             raise map_rpc_error(err) from err
-        endpoint = resp.data_plane_endpoint.strip()
         await self._apply_data_plane_response(
-            endpoint,
+            resp.data_plane_endpoint.strip(),
             resp.credential if resp.HasField("credential") else None,
             resp.route_status,
         )
+        return resp
+
+    async def _renew_data_plane(self) -> str:
+        resp = await self._renew_data_plane_response()
+        if resp is None:
+            return ""
+        endpoint = resp.data_plane_endpoint.strip()
         if resp.route_status == pb.DATA_PLANE_ROUTE_STATUS_FAILED:
             return ""
         if endpoint:
@@ -663,11 +735,15 @@ class AsyncSandbox:
         timeout: float | int | object | None = None,
         stdin: bytes | str | None = None,
         privileged: bool = False,
+        user: str | None = None,
         stream_only: bool = False,
         max_output_bytes: int | None = None,
         with_secrets: bool = False,
     ) -> AsyncProcess:
         _validate_max_output_bytes(max_output_bytes)
+        check_run_user(user, privileged)
+        if user:
+            await self._require_run_as_user()
         rpc = await self._ensure_data_plane(verify_serving=False)
         if rpc is None:
             raise RuntimeError("sandbox data-plane endpoint unavailable")
@@ -680,6 +756,7 @@ class AsyncSandbox:
             timeout=timeout,
             stdin=stdin,
             privileged=privileged,
+            user=user,
             stream_only=stream_only,
             max_output_bytes=max_output_bytes,
             with_secrets=with_secrets,
@@ -694,10 +771,19 @@ class AsyncSandbox:
         input: bytes | str | None = None,
         check: bool = False,
         privileged: bool = False,
+        user: str | None = None,
         max_output_bytes: int | None = None,
         with_secrets: bool = False,
     ) -> CommandResult:
-        """Run argv with optional secrets and a per-stream retained output cap (None or 0 is unlimited)."""
+        """Runs argv to completion; ``with_secrets`` adds the secrets delivered to the session, and ``env`` still wins.
+
+        ``max_output_bytes`` caps the output retained per stream (None or 0 is unlimited).
+
+        ``user`` names the guest account to run as, such as ``"root"``, with its groups, ``HOME``,
+        ``USER`` and ``LOGNAME``; omitted runs as the session user. ``privileged`` runs as root but
+        keeps the session user's environment; prefer ``user="root"``. With ``privileged``, ``user``
+        must be ``"root"``.
+        """
         _validate_max_output_bytes(max_output_bytes)
         proc = await self.start(
             *argv,
@@ -706,6 +792,7 @@ class AsyncSandbox:
             timeout=timeout,
             stdin=input,
             privileged=privileged,
+            user=user,
             max_output_bytes=max_output_bytes,
             with_secrets=with_secrets,
         )

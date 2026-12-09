@@ -459,6 +459,28 @@ def _unwrap_response(name: str, response):
     return response
 
 
-def _unwrap_stream(stream: Iterable, field: str):
-    for item in stream:
-        yield getattr(item, field)
+class _UnwrappedStream:
+    """Yields each message's payload field; cancel() reaches the gRPC call so a consumer can bound the stream."""
+
+    def __init__(self, stream: Iterable, field: str) -> None:
+        self._stream = stream
+        self._items = iter(stream)
+        self._field = field
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return getattr(next(self._items), self._field)
+
+    def cancel(self) -> None:
+        cancel = getattr(self._stream, "cancel", None)
+        if callable(cancel):
+            cancel()
+
+    # A consumer that stops early closes the stream; cancelling a finished call is a no-op.
+    close = cancel
+
+
+def _unwrap_stream(stream: Iterable, field: str) -> _UnwrappedStream:
+    return _UnwrappedStream(stream, field)

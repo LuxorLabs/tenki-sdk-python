@@ -447,7 +447,7 @@ class FakeRPC:
     def run(self, requests):
         first = next(requests)
         self.run_starts.append(first.start)
-        yield pb.RunResponse(started=pb.RunStarted(pid=42))
+        yield pb.RunResponse(started=pb.RunStarted(pid=42, user=first.start.user))
         yield pb.RunResponse(stdout=b"hello\n")
         yield pb.RunResponse(stderr=b"warn\n")
         yield pb.RunResponse(exit=pb.RunExit(exit_code=self.next_exit_code, duration_ms=12, reason="exit"))
@@ -581,7 +581,7 @@ class ResetOnFirstRunRPC(FakeRPC):
         self.run_calls += 1
         if self.run_calls == 1:
             raise TransientRunError()
-        yield pb.RunResponse(started=pb.RunStarted(pid=42))
+        yield pb.RunResponse(started=pb.RunStarted(pid=42, user=first.start.user))
         yield pb.RunResponse(exit=pb.RunExit(exit_code=0, duration_ms=12, reason="exit"))
 
 
@@ -592,7 +592,7 @@ class UnavailableOnFirstRunRPC(ResetOnFirstRunRPC):
         self.run_calls += 1
         if self.run_calls == 1:
             raise RunRpcError(grpc.StatusCode.UNAVAILABLE, "HTTP status 503 Service Unavailable")
-        yield pb.RunResponse(started=pb.RunStarted(pid=42))
+        yield pb.RunResponse(started=pb.RunStarted(pid=42, user=first.start.user))
         yield pb.RunResponse(exit=pb.RunExit(exit_code=0, duration_ms=12, reason="exit"))
 
 
@@ -605,7 +605,7 @@ class ResetAfterStartedRPC(FakeRPC):
         first = next(requests)
         self.run_starts.append(first.start)
         self.run_calls += 1
-        yield pb.RunResponse(started=pb.RunStarted(pid=42))
+        yield pb.RunResponse(started=pb.RunStarted(pid=42, user=first.start.user))
         raise TransientRunError()
 
 
@@ -629,7 +629,7 @@ class SessionNotFoundOnFirstRunRPC(FakeRPC):
         self.run_calls += 1
         if self.run_calls == 1:
             raise RunRpcError(grpc.StatusCode.NOT_FOUND, "session not found")
-        yield pb.RunResponse(started=pb.RunStarted(pid=42))
+        yield pb.RunResponse(started=pb.RunStarted(pid=42, user=first.start.user))
         yield pb.RunResponse(
             exit=pb.RunExit(exit_code=0, duration_ms=12, reason="exit")
         )
@@ -651,7 +651,7 @@ class OrderingRPC(FakeRPC):
         read_next.join(0.05)
         self.followup_before_started = bool(pending)
 
-        yield pb.RunResponse(started=pb.RunStarted(pid=42))
+        yield pb.RunResponse(started=pb.RunStarted(pid=42, user=first.start.user))
 
         read_next.join(1)
         if pending:
@@ -669,7 +669,7 @@ class CloseStdinRPC(FakeRPC):
         first = next(requests)
         self.run_starts.append(first.start)
 
-        yield pb.RunResponse(started=pb.RunStarted(pid=42))
+        yield pb.RunResponse(started=pb.RunStarted(pid=42, user=first.start.user))
 
         self.followups.append(next(requests).WhichOneof("payload"))
         yield pb.RunResponse(exit=pb.RunExit(exit_code=0, duration_ms=12, reason="exit"))
@@ -686,7 +686,7 @@ class SignalAfterCloseRPC(FakeRPC):
         first = next(requests)
         self.run_starts.append(first.start)
 
-        yield pb.RunResponse(started=pb.RunStarted(pid=42))
+        yield pb.RunResponse(started=pb.RunStarted(pid=42, user=first.start.user))
 
         self.followups.append(next(requests).WhichOneof("payload"))
         try:

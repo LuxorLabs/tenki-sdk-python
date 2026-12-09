@@ -359,6 +359,11 @@ class CommandFailedError(SandboxError):
         super().__init__(message)
 
 
+# A host that would ignore a named exec user and run the command as the session user.
+RUN_AS_USER_UNSUPPORTED = "this sandbox's host does not support running commands as a user"
+FILE_USER_UNSUPPORTED = "this sandbox's host does not support file calls as a user"
+
+
 class CapabilityUnavailableError(SandboxError):
     def __init__(self, *args: object, primitive: str = "") -> None:
         super().__init__(*args)

@@ -95,6 +95,7 @@ async def _stream_write(
     truncate: bool = True,
     sync: bool = False,
     privileged: bool = False,
+    user: str = "",
     part: tuple[str, int, int] | None = None,
 ):
     """Send one write stream on ``rpc``: a whole file, or one ``(upload_id, offset, total_size)`` part of a parallel write."""
@@ -113,6 +114,7 @@ async def _stream_write(
                 truncate=truncate,
                 sync=sync,
                 privileged=privileged,
+                user=user,
                 upload_id=upload_id,
                 offset=offset,
                 total_size=total_size,
@@ -178,70 +180,83 @@ async def _write_parallel(rpc, session_id: str, path: str, data: bytes, mode: in
 
 
 class AsyncSandboxFS:
-    def __init__(self, resolve_rpc, session_id: str) -> None:
+    def __init__(self, resolve_rpc, session_id: str, require_file_user=None) -> None:
         # resolve_rpc is an async callable returning the data-plane rpc; it is
         # resolved per call so fs picks up a data plane bootstrapped after init.
         self._resolve_rpc = resolve_rpc
         self._session_id = session_id
+        # Refuses a named user before a call when the host would act as the session user; absent in bare tests.
+        self._require_file_user = require_file_user
         # Set once this sandbox refused a parallel write, so later large writes use one stream.
         self._parallel_writes_unavailable = False
 
-    async def write_bytes(self, path: str, data: bytes) -> None:
-        """Write content; above 32 MiB it is streamed, in parallel parts when the sandbox supports it."""
+    async def _check_user(self, user: str | None) -> None:
+        if user and self._require_file_user is not None:
+            await self._require_file_user(user)
+
+    async def write_bytes(self, path: str, data: bytes, *, user: str | None = None) -> None:
+        """Write content as ``user`` (the session's default user when omitted); above 32 MiB it is streamed, in parallel parts when the sandbox supports it."""
+        user = user or ""
+        await self._check_user(user)
         if len(data) > MAX_UNARY_FILE_BYTES:
             try:
                 rpc = await self._resolve_rpc()
-                resp = await rpc.stat(pb.StatRequest(session_id=self._session_id, path=path))
+                resp = await rpc.stat(pb.StatRequest(session_id=self._session_id, path=path, user=user))
             except Exception as err:
                 raise map_rpc_error(err) from err
             mode, parallel = _large_write_target(resp)
             # Only a server that advertises parts may get them: an older one writes each part as the whole file.
-            if parallel and not self._parallel_writes_unavailable:
+            # Parallel parts do not carry a user yet, so a named user streams the file in one piece.
+            if parallel and not self._parallel_writes_unavailable and not user:
                 outcome = await _write_parallel(await self._resolve_rpc(), self._session_id, path, data, mode)
                 if outcome == "written":
                     return
                 if outcome == "unsupported":
                     self._parallel_writes_unavailable = True
-            await self.write_stream(path, _write_chunks(data), mode=mode)
+            await self.write_stream(path, _write_chunks(data), mode=mode, user=user)
             return
         try:
             rpc = await self._resolve_rpc()
-            resp = await rpc.write_file(pb.WriteFileRequest(session_id=self._session_id, path=path, content=data))
+            resp = await rpc.write_file(pb.WriteFileRequest(session_id=self._session_id, path=path, content=data, user=user))
         except Exception as err:
             raise map_write_error(err) from err
         ensure_full_write(path, len(data), resp.size_bytes)
 
-    async def write_text(self, path: str, text: str, *, encoding: str = "utf-8") -> None:
-        await self.write_bytes(path, text.encode(encoding))
+    async def write_text(self, path: str, text: str, *, encoding: str = "utf-8", user: str | None = None) -> None:
+        await self.write_bytes(path, text.encode(encoding), user=user)
 
-    async def read_bytes(self, path: str) -> bytes:
-        """Read a file; above 32 MiB it is read over ``read_stream``."""
+    async def read_bytes(self, path: str, *, user: str | None = None) -> bytes:
+        """Read a file as ``user`` (the session's default user when omitted); above 32 MiB it is read over ``read_stream``."""
+        user = user or ""
+        await self._check_user(user)
         try:
             rpc = await self._resolve_rpc()
-            resp = await rpc.read_file(pb.ReadFileRequest(session_id=self._session_id, path=path))
+            resp = await rpc.read_file(pb.ReadFileRequest(session_id=self._session_id, path=path, user=user))
             return bytes(resp.content)
         except Exception as err:
             mapped = map_rpc_error(err)
             if not isinstance(mapped, FileTooLargeError):
                 raise mapped from err
-        if _parallel_read_size_ok(mapped.size_bytes):
+        if _parallel_read_size_ok(mapped.size_bytes) and not user:
             content = await _read_parallel(await self._resolve_rpc(), self._session_id, path, mapped.size_bytes)
             if content is not None:
                 return content
-        return b"".join([chunk async for chunk in self.read_stream(path)])
+        return b"".join([chunk async for chunk in self.read_stream(path, user=user)])
 
-    async def read_text(self, path: str, *, encoding: str = "utf-8") -> str:
-        return (await self.read_bytes(path)).decode(encoding, errors="replace")
+    async def read_text(self, path: str, *, encoding: str = "utf-8", user: str | None = None) -> str:
+        return (await self.read_bytes(path, user=user)).decode(encoding, errors="replace")
 
     async def read_stream(
-        self, path: str, *, offset: int = 0, length: int = 0, chunk_bytes: int = 0
+        self, path: str, *, offset: int = 0, length: int = 0, chunk_bytes: int = 0, user: str | None = None
     ) -> AsyncIterator[bytes]:
+        await self._check_user(user)
         req = pb.ReadFileStreamRequest(
             session_id=self._session_id,
             path=path,
             offset=offset,
             length=length,
             chunk_bytes=chunk_bytes,
+            user=user or "",
         )
         try:
             rpc = await self._resolve_rpc()
@@ -262,8 +277,10 @@ class AsyncSandboxFS:
         truncate: bool = True,
         sync: bool = False,
         privileged: bool = False,
+        user: str | None = None,
     ) -> None:
-        """Streams chunks to path; ``privileged`` writes outside the workdir as root; setuid, setgid and sticky bits are never applied."""
+        """Streams chunks to path as ``user`` (the session's default user when omitted); ``privileged`` writes outside the workdir as root; setuid, setgid and sticky bits are never applied."""
+        await self._check_user(user)
         await _stream_write(
             await self._resolve_rpc(),
             self._session_id,
@@ -273,6 +290,7 @@ class AsyncSandboxFS:
             truncate=truncate,
             sync=sync,
             privileged=privileged,
+            user=user or "",
         )
 
     async def upload(self, local_path: str | Path, remote_path: str, *, chunk_bytes: int = 1024 * 1024) -> None:
@@ -300,35 +318,39 @@ class AsyncSandboxFS:
         finally:
             await asyncio.to_thread(handle.close)
 
-    async def stat(self, path: str) -> FileInfo:
+    async def stat(self, path: str, *, user: str | None = None) -> FileInfo:
+        await self._check_user(user)
         try:
             rpc = await self._resolve_rpc()
-            resp = await rpc.stat(pb.StatRequest(session_id=self._session_id, path=path))
+            resp = await rpc.stat(pb.StatRequest(session_id=self._session_id, path=path, user=user or ""))
         except Exception as err:
             raise map_rpc_error(err) from err
         if not resp.exists:
             raise FileNotFoundError(f"no such file or directory: {path}")
         return file_info(path, resp)
 
-    async def mkdir(self, path: str, *, recursive: bool = True, mode: int = 0o755) -> None:
+    async def mkdir(self, path: str, *, recursive: bool = True, mode: int = 0o755, user: str | None = None) -> None:
+        await self._check_user(user)
         try:
             rpc = await self._resolve_rpc()
-            await rpc.mkdir(pb.MkdirRequest(session_id=self._session_id, path=path, recursive=recursive, mode=mode))
+            await rpc.mkdir(pb.MkdirRequest(session_id=self._session_id, path=path, recursive=recursive, mode=mode, user=user or ""))
         except Exception as err:
             raise map_rpc_error(err) from err
 
-    async def remove(self, path: str, *, recursive: bool = True) -> None:
+    async def remove(self, path: str, *, recursive: bool = True, user: str | None = None) -> None:
+        await self._check_user(user)
         try:
             rpc = await self._resolve_rpc()
-            await rpc.remove(pb.RemoveRequest(session_id=self._session_id, path=path, recursive=recursive))
+            await rpc.remove(pb.RemoveRequest(session_id=self._session_id, path=path, recursive=recursive, user=user or ""))
         except Exception as err:
             raise map_rpc_error(err) from err
 
-    async def list(self, path: str, *, include_hidden: bool = False) -> list[FileInfo]:
+    async def list(self, path: str, *, include_hidden: bool = False, user: str | None = None) -> list[FileInfo]:
+        await self._check_user(user)
         try:
             rpc = await self._resolve_rpc()
             resp = await rpc.list(
-                pb.ListRequest(session_id=self._session_id, path=path, include_hidden=include_hidden)
+                pb.ListRequest(session_id=self._session_id, path=path, include_hidden=include_hidden, user=user or "")
             )
             return [
                 FileInfo(

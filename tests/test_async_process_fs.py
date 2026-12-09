@@ -30,7 +30,7 @@ class FakeDataPlaneRPC(FakeControlRPC):
         async def gen():
             first = await requests.__anext__()
             self.run_starts.append(first.start)
-            yield pb.RunResponse(started=pb.RunStarted(pid=42))
+            yield pb.RunResponse(started=pb.RunStarted(pid=42, user=first.start.user))
             yield pb.RunResponse(stdout=b"hello\n")
             yield pb.RunResponse(stderr=b"warn\n")
             yield pb.RunResponse(
@@ -287,7 +287,7 @@ class CwdErrorDataPlaneRPC(FakeDataPlaneRPC):
             err = self.errors_by_cwd.get(first.start.cwd)
             if err is not None:
                 raise err
-            yield pb.RunResponse(started=pb.RunStarted(pid=42))
+            yield pb.RunResponse(started=pb.RunStarted(pid=42, user=first.start.user))
             yield pb.RunResponse(exit=pb.RunExit(exit_code=0, duration_ms=12, reason="exit"))
 
         return gen()
@@ -305,7 +305,7 @@ class ResetOnFirstRunRPC(FakeDataPlaneRPC):
             self.run_calls += 1
             if self.run_calls == 1:
                 raise TransientRunError()
-            yield pb.RunResponse(started=pb.RunStarted(pid=42))
+            yield pb.RunResponse(started=pb.RunStarted(pid=42, user=first.start.user))
             yield pb.RunResponse(exit=pb.RunExit(exit_code=0, duration_ms=12, reason="exit"))
 
         return gen()
@@ -319,7 +319,7 @@ class UnavailableOnFirstRunRPC(ResetOnFirstRunRPC):
             self.run_calls += 1
             if self.run_calls == 1:
                 raise RunRpcError(grpc.StatusCode.UNAVAILABLE, "HTTP status 503 Service Unavailable")
-            yield pb.RunResponse(started=pb.RunStarted(pid=42))
+            yield pb.RunResponse(started=pb.RunStarted(pid=42, user=first.start.user))
             yield pb.RunResponse(exit=pb.RunExit(exit_code=0, duration_ms=12, reason="exit"))
 
         return gen()
@@ -335,7 +335,7 @@ class ResetAfterStartedRPC(FakeDataPlaneRPC):
             first = await requests.__anext__()
             self.run_starts.append(first.start)
             self.run_calls += 1
-            yield pb.RunResponse(started=pb.RunStarted(pid=42))
+            yield pb.RunResponse(started=pb.RunStarted(pid=42, user=first.start.user))
             raise TransientRunError()
 
         return gen()
@@ -362,7 +362,7 @@ class SessionNotFoundOnFirstRunRPC(FakeDataPlaneRPC):
             self.run_calls += 1
             if self.run_calls == 1:
                 raise RunRpcError(grpc.StatusCode.NOT_FOUND, "session not found")
-            yield pb.RunResponse(started=pb.RunStarted(pid=42))
+            yield pb.RunResponse(started=pb.RunStarted(pid=42, user=first.start.user))
             yield pb.RunResponse(
                 exit=pb.RunExit(exit_code=0, duration_ms=12, reason="exit")
             )
@@ -377,7 +377,7 @@ class StdinDrainRPC(FakeDataPlaneRPC):
         async def gen():
             first = await requests.__anext__()
             self.run_starts.append(first.start)
-            yield pb.RunResponse(started=pb.RunStarted(pid=42))
+            yield pb.RunResponse(started=pb.RunStarted(pid=42, user=first.start.user))
             async for frame in requests:
                 kind = frame.WhichOneof("payload")
                 self.followups.append(kind)

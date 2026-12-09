@@ -10,6 +10,7 @@ import grpc
 from ._pb import pb
 from ._time import duration_ms
 from .errors import (
+    RUN_AS_USER_UNSUPPORTED,
     CapabilityUnavailableError,
     InvalidArgumentError,
     PrimitiveTimeoutError,
@@ -22,6 +23,8 @@ from .disk import DiskUsage
 from .models import CommandResult
 
 _RUN_ESTABLISHMENT_TIMEOUT = 30.0
+# Waiting out a session that is still being placed, as the Go and TypeScript data-plane ready budget does.
+_DATA_PLANE_READY_TIMEOUT = 60.0
 _STREAM_QUEUE_CAPACITY = 16
 _STREAM_CHUNK_BYTES = 4096
 
@@ -62,6 +65,23 @@ def normalize_argv(argv: Sequence[object]) -> list[str]:
         parts.append(str(part))
     return parts
 
+
+
+# Bounds the wait for a refused run's exit after it is killed.
+_REFUSED_RUN_STOP_TIMEOUT = 5.0
+
+
+def _refused_run_error() -> CapabilityUnavailableError:
+    return CapabilityUnavailableError(f"{RUN_AS_USER_UNSUPPORTED}; the command was stopped", primitive="run")
+
+
+def check_run_user(user: str | None, privileged: bool) -> None:
+    """``privileged`` runs as root, so a ``user`` beside it must be ``"root"``."""
+    if privileged and user and user != "root":
+        # InvalidArgumentError is a ValueError, so callers that catch ValueError keep working.
+        raise InvalidArgumentError(
+            f'privileged runs as root; set user to "root" or leave it empty, not "{user}"'
+        )
 
 
 def _disk_usage_from_exit(exit: object) -> DiskUsage | None:
@@ -270,12 +290,15 @@ class Process:
         timeout: float | int | object | None = None,
         stdin: bytes | str | None = None,
         privileged: bool = False,
+        user: str | None = None,
         stream_only: bool = False,
         max_output_bytes: int | None = None,
         with_secrets: bool = False,
     ) -> None:
         _validate_max_output_bytes(max_output_bytes)
         self.argv = normalize_argv(argv)
+        check_run_user(user, privileged)
+        self._user = user or ""
         self._stream_only = stream_only
         self.stdout = ProcessStream(stream_only=stream_only, max_bytes=max_output_bytes)
         self.stderr = ProcessStream(stream_only=stream_only, max_bytes=max_output_bytes)
@@ -299,6 +322,7 @@ class Process:
                 stream_stdin=True,
                 timeout_ms=duration_ms(timeout),
                 privileged=privileged,
+                user=user or "",
                 with_secrets=with_secrets,
             )
         )
@@ -381,6 +405,8 @@ class Process:
                 if rpc is None:
                     raise RuntimeError("sandbox data-plane endpoint unavailable")
                 received_response = False
+                refused = False
+                stop_timer = None
                 responses = None
                 try:
                     responses = rpc.run(self._request_iter())
@@ -393,13 +419,29 @@ class Process:
                         self._sandbox._mark_data_plane_serving(rpc)
                         self._disable_start_replay()
                         if kind == "started":
+                            # A host that predates user ignores it and runs as the session user: kill the run and
+                            # wait a bounded time for its exit, so stopping it does not rest on the teardown alone.
+                            if self._user and frame.started.user != self._user:
+                                refused = True
+                                self._outbound.put(pb.RunRequest(signal=pb.RunSignal(signal=pb.RunSignal.SIG_KILL)))
+                                self._outbound.put(None)
+                                cancel = getattr(responses, "cancel", None)
+                                if callable(cancel):
+                                    stop_timer = threading.Timer(_REFUSED_RUN_STOP_TIMEOUT, cancel)
+                                    stop_timer.daemon = True
+                                    stop_timer.start()
+                                continue
                             self._pid = int(frame.started.pid)
                             self._started.set()
                         elif kind == "stdout":
-                            self.stdout.push(bytes(frame.stdout))
+                            if not refused:
+                                self.stdout.push(bytes(frame.stdout))
                         elif kind == "stderr":
-                            self.stderr.push(bytes(frame.stderr))
+                            if not refused:
+                                self.stderr.push(bytes(frame.stderr))
                         elif kind == "exit":
+                            if refused:
+                                raise _refused_run_error()
                             self._result = _command_result_from_exit(
                                 frame.exit,
                                 self.argv,
@@ -409,8 +451,12 @@ class Process:
                                 stderr_truncated=self.stderr._truncated,
                             )
                             return
+                    if refused:
+                        raise _refused_run_error()
                     raise RuntimeError("sandbox run stream closed before exit")
                 except Exception as err:
+                    if refused and not isinstance(err, CapabilityUnavailableError):
+                        raise _refused_run_error() from err
                     provisioning_pending = self._sandbox._data_plane_provisioning_pending(rpc)
                     if received_response or not _is_retryable_run_establishment_error(
                         err, provisioning_pending
@@ -427,6 +473,8 @@ class Process:
                         raise
                     attempt += 1
                 finally:
+                    if stop_timer is not None:
+                        stop_timer.cancel()
                     close = getattr(responses, "close", None)
                     if close is not None:
                         close()

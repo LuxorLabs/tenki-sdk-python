@@ -6,6 +6,7 @@ from typing import AsyncIterator, Sequence
 from .._pb import pb
 from .._time import duration_ms
 from ..errors import (
+    RUN_AS_USER_UNSUPPORTED,
     CapabilityUnavailableError,
     PrimitiveTimeoutError,
     SessionTerminatedError,
@@ -19,6 +20,9 @@ from ..process import (
     _command_result_from_exit,
     _is_provisioning_session_not_found,
     _is_retryable_run_establishment_error,
+    _REFUSED_RUN_STOP_TIMEOUT,
+    _refused_run_error,
+    check_run_user,
     _retain_within_cap,
     normalize_argv,
 )
@@ -117,12 +121,15 @@ class AsyncProcess:
         env: dict[str, str] | None = None,
         timeout: float | int | object | None = None,
         privileged: bool = False,
+        user: str | None = None,
         stream_only: bool = False,
         max_output_bytes: int | None = None,
         with_secrets: bool = False,
     ) -> None:
         _validate_max_output_bytes(max_output_bytes)
         self.argv = normalize_argv(argv)
+        check_run_user(user, privileged)
+        self._user = user or ""
         self._stream_only = stream_only
         self.stdout = AsyncProcessStream(stream_only=stream_only, max_bytes=max_output_bytes)
         self.stderr = AsyncProcessStream(stream_only=stream_only, max_bytes=max_output_bytes)
@@ -144,6 +151,7 @@ class AsyncProcess:
                 stream_stdin=True,
                 timeout_ms=duration_ms(timeout),
                 privileged=privileged,
+                user=user or "",
                 with_secrets=with_secrets,
             )
         )
@@ -161,6 +169,7 @@ class AsyncProcess:
         timeout: float | int | object | None = None,
         stdin: bytes | str | None = None,
         privileged: bool = False,
+        user: str | None = None,
         stream_only: bool = False,
         max_output_bytes: int | None = None,
         with_secrets: bool = False,
@@ -172,6 +181,7 @@ class AsyncProcess:
             env=env,
             timeout=timeout,
             privileged=privileged,
+            user=user,
             stream_only=stream_only,
             max_output_bytes=max_output_bytes,
             with_secrets=with_secrets,
@@ -264,6 +274,9 @@ class AsyncProcess:
                 if rpc is None:
                     raise RuntimeError("sandbox data-plane endpoint unavailable")
                 received_response = False
+                refused = False
+                stop_timer = None
+                stop_fired = False
                 responses = None
                 try:
                     responses = rpc.run(self._request_iter())
@@ -276,13 +289,35 @@ class AsyncProcess:
                         self._sandbox._mark_data_plane_serving(rpc)
                         self._start_replayable = False
                         if kind == "started":
+                            # A host that predates user ignores it and runs as the session user: kill the run and
+                            # wait a bounded time for its exit, so stopping it does not rest on the teardown alone.
+                            if self._user and frame.started.user != self._user:
+                                refused = True
+                                self._outbound.put_nowait(pb.RunRequest(signal=pb.RunSignal(signal=pb.RunSignal.SIG_KILL)))
+                                self._outbound.put_nowait(None)
+                                cancel = getattr(responses, "cancel", None)
+                                if callable(cancel):
+
+                                    def stop(cancel=cancel):
+                                        nonlocal stop_fired
+                                        stop_fired = True
+                                        cancel()
+
+                                    stop_timer = asyncio.get_running_loop().call_later(
+                                        _REFUSED_RUN_STOP_TIMEOUT, stop
+                                    )
+                                continue
                             self._pid = int(frame.started.pid)
                             self._started.set()
                         elif kind == "stdout":
-                            await self.stdout.push(bytes(frame.stdout))
+                            if not refused:
+                                await self.stdout.push(bytes(frame.stdout))
                         elif kind == "stderr":
-                            await self.stderr.push(bytes(frame.stderr))
+                            if not refused:
+                                await self.stderr.push(bytes(frame.stderr))
                         elif kind == "exit":
+                            if refused:
+                                raise _refused_run_error()
                             self._result = _command_result_from_exit(
                                 frame.exit,
                                 self.argv,
@@ -292,8 +327,17 @@ class AsyncProcess:
                                 stderr_truncated=self.stderr._truncated,
                             )
                             return
+                    if refused:
+                        raise _refused_run_error()
                     raise RuntimeError("sandbox run stream closed before exit")
+                except asyncio.CancelledError:
+                    # The bounded stop cancels the call; any other cancellation is the caller's and propagates.
+                    if refused and stop_fired:
+                        raise _refused_run_error() from None
+                    raise
                 except Exception as err:
+                    if refused and not isinstance(err, CapabilityUnavailableError):
+                        raise _refused_run_error() from err
                     provisioning_pending = self._sandbox._data_plane_provisioning_pending(rpc)
                     if received_response or not _is_retryable_run_establishment_error(
                         err, provisioning_pending
@@ -310,6 +354,8 @@ class AsyncProcess:
                         raise
                     attempt += 1
                 finally:
+                    if stop_timer is not None:
+                        stop_timer.cancel()
                     close = getattr(responses, "aclose", None)
                     if close is not None:
                         await close()

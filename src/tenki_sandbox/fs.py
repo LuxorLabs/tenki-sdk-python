@@ -4,7 +4,7 @@ import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Iterator
 
 from ._convert import file_info
 from ._pb import pb
@@ -134,6 +134,7 @@ def _stream_write(
     truncate: bool = True,
     sync: bool = False,
     privileged: bool = False,
+    user: str = "",
     part: tuple[str, int, int] | None = None,
 ):
     """Send one write stream on ``rpc``: a whole file, or one ``(upload_id, offset, total_size)`` part of a parallel write."""
@@ -152,6 +153,7 @@ def _stream_write(
                 truncate=truncate,
                 sync=sync,
                 privileged=privileged,
+                user=user,
                 upload_id=upload_id,
                 offset=offset,
                 total_size=total_size,
@@ -246,64 +248,83 @@ def _write_parallel(rpc, session_id: str, path: str, data: bytes, mode: int) -> 
 
 
 class SandboxFS:
-    def __init__(self, rpc, session_id: str) -> None:
+    def __init__(self, rpc, session_id: str, require_file_user=None) -> None:
         self._rpc = rpc
         self._session_id = session_id
+        # Refuses a named user before a call when the host would act as the session user; absent in bare tests.
+        self._require_file_user = require_file_user
         # Set once this sandbox refused a parallel write, so later large writes use one stream.
         self._parallel_writes_unavailable = False
 
-    def write_bytes(self, path: str, data: bytes) -> None:
-        """Write content; above 32 MiB it is streamed, in parallel parts when the sandbox supports it."""
+    def _check_user(self, user: str | None) -> None:
+        if user and self._require_file_user is not None:
+            self._require_file_user(user)
+
+    def write_bytes(self, path: str, data: bytes, *, user: str | None = None) -> None:
+        """Write content as ``user`` (the session's default user when omitted); above 32 MiB it is streamed, in parallel parts when the sandbox supports it."""
+        user = user or ""
+        self._check_user(user)
         if len(data) > MAX_UNARY_FILE_BYTES:
             try:
-                resp = self._rpc.stat(pb.StatRequest(session_id=self._session_id, path=path))
+                resp = self._rpc.stat(pb.StatRequest(session_id=self._session_id, path=path, user=user))
             except Exception as err:
                 raise map_rpc_error(err) from err
             mode, parallel = _large_write_target(resp)
             # Only a server that advertises parts may get them: an older one writes each part as the whole file.
-            if parallel and not self._parallel_writes_unavailable:
+            # Parallel parts do not carry a user yet, so a named user streams the file in one piece.
+            if parallel and not self._parallel_writes_unavailable and not user:
                 outcome = _write_parallel(self._rpc, self._session_id, path, data, mode)
                 if outcome == "written":
                     return
                 if outcome == "unsupported":
                     self._parallel_writes_unavailable = True
-            self.write_stream(path, _write_chunks(data), mode=mode)
+            self.write_stream(path, _write_chunks(data), mode=mode, user=user)
             return
         try:
-            resp = self._rpc.write_file(pb.WriteFileRequest(session_id=self._session_id, path=path, content=data))
+            resp = self._rpc.write_file(pb.WriteFileRequest(session_id=self._session_id, path=path, content=data, user=user))
         except Exception as err:
             raise map_write_error(err) from err
         ensure_full_write(path, len(data), resp.size_bytes)
 
-    def write_text(self, path: str, text: str, *, encoding: str = "utf-8") -> None:
-        self.write_bytes(path, text.encode(encoding))
+    def write_text(self, path: str, text: str, *, encoding: str = "utf-8", user: str | None = None) -> None:
+        self.write_bytes(path, text.encode(encoding), user=user)
 
-    def read_bytes(self, path: str) -> bytes:
-        """Read a file; above 32 MiB it is read over ``read_stream``."""
+    def read_bytes(self, path: str, *, user: str | None = None) -> bytes:
+        """Read a file as ``user`` (the session's default user when omitted); above 32 MiB it is read over ``read_stream``."""
+        user = user or ""
+        self._check_user(user)
         try:
-            resp = self._rpc.read_file(pb.ReadFileRequest(session_id=self._session_id, path=path))
+            resp = self._rpc.read_file(pb.ReadFileRequest(session_id=self._session_id, path=path, user=user))
             return bytes(resp.content)
         except Exception as err:
             mapped = map_rpc_error(err)
             if not isinstance(mapped, FileTooLargeError):
                 raise mapped from err
-        if _parallel_read_size_ok(mapped.size_bytes):
+        if _parallel_read_size_ok(mapped.size_bytes) and not user:
             content = _read_parallel(self._rpc, self._session_id, path, mapped.size_bytes)
             if content is not None:
                 return content
-        return b"".join(self.read_stream(path))
+        return b"".join(self.read_stream(path, user=user))
 
-    def read_text(self, path: str, *, encoding: str = "utf-8") -> str:
-        return self.read_bytes(path).decode(encoding, errors="replace")
+    def read_text(self, path: str, *, encoding: str = "utf-8", user: str | None = None) -> str:
+        return self.read_bytes(path, user=user).decode(encoding, errors="replace")
 
-    def read_stream(self, path: str, *, offset: int = 0, length: int = 0, chunk_bytes: int = 0) -> Iterable[bytes]:
+    def read_stream(
+        self, path: str, *, offset: int = 0, length: int = 0, chunk_bytes: int = 0, user: str | None = None
+    ) -> Iterable[bytes]:
+        # Refuses a named user when called, not when the first chunk is pulled.
+        self._check_user(user)
         req = pb.ReadFileStreamRequest(
             session_id=self._session_id,
             path=path,
             offset=offset,
             length=length,
             chunk_bytes=chunk_bytes,
+            user=user or "",
         )
+        return self._read_stream_frames(req)
+
+    def _read_stream_frames(self, req) -> Iterator[bytes]:
         try:
             for frame in self._rpc.read_file_stream(req):
                 if frame.data:
@@ -322,10 +343,13 @@ class SandboxFS:
         truncate: bool = True,
         sync: bool = False,
         privileged: bool = False,
+        user: str | None = None,
     ) -> None:
-        """Streams chunks to path; ``privileged`` writes outside the workdir as root; setuid, setgid and sticky bits are never applied."""
+        """Streams chunks to path as ``user`` (the session's default user when omitted); ``privileged`` writes outside the workdir as root; setuid, setgid and sticky bits are never applied."""
+        self._check_user(user)
         _stream_write(
-            self._rpc, self._session_id, path, chunks, mode=mode, truncate=truncate, sync=sync, privileged=privileged
+            self._rpc, self._session_id, path, chunks, mode=mode, truncate=truncate, sync=sync, privileged=privileged,
+            user=user or "",
         )
 
     def upload(self, local_path: str | Path, remote_path: str, *, chunk_bytes: int = 1024 * 1024) -> None:
@@ -347,31 +371,35 @@ class SandboxFS:
             for chunk in self.read_stream(remote_path):
                 handle.write(chunk)
 
-    def stat(self, path: str) -> FileInfo:
+    def stat(self, path: str, *, user: str | None = None) -> FileInfo:
+        self._check_user(user)
         try:
-            resp = self._rpc.stat(pb.StatRequest(session_id=self._session_id, path=path))
+            resp = self._rpc.stat(pb.StatRequest(session_id=self._session_id, path=path, user=user or ""))
         except Exception as err:
             raise map_rpc_error(err) from err
         if not resp.exists:
             raise FileNotFoundError(f"no such file or directory: {path}")
         return file_info(path, resp)
 
-    def mkdir(self, path: str, *, recursive: bool = True, mode: int = 0o755) -> None:
+    def mkdir(self, path: str, *, recursive: bool = True, mode: int = 0o755, user: str | None = None) -> None:
+        self._check_user(user)
         try:
-            self._rpc.mkdir(pb.MkdirRequest(session_id=self._session_id, path=path, recursive=recursive, mode=mode))
+            self._rpc.mkdir(pb.MkdirRequest(session_id=self._session_id, path=path, recursive=recursive, mode=mode, user=user or ""))
         except Exception as err:
             raise map_rpc_error(err) from err
 
-    def remove(self, path: str, *, recursive: bool = True) -> None:
+    def remove(self, path: str, *, recursive: bool = True, user: str | None = None) -> None:
+        self._check_user(user)
         try:
-            self._rpc.remove(pb.RemoveRequest(session_id=self._session_id, path=path, recursive=recursive))
+            self._rpc.remove(pb.RemoveRequest(session_id=self._session_id, path=path, recursive=recursive, user=user or ""))
         except Exception as err:
             raise map_rpc_error(err) from err
 
-    def list(self, path: str, *, include_hidden: bool = False) -> list[FileInfo]:
+    def list(self, path: str, *, include_hidden: bool = False, user: str | None = None) -> list[FileInfo]:
+        self._check_user(user)
         try:
             resp = self._rpc.list(
-                pb.ListRequest(session_id=self._session_id, path=path, include_hidden=include_hidden)
+                pb.ListRequest(session_id=self._session_id, path=path, include_hidden=include_hidden, user=user or "")
             )
             return [
                 FileInfo(

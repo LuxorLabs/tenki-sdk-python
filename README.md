@@ -472,6 +472,32 @@ Use `shell()` when you want shell parsing:
 sb.shell("python3 -m http.server 3000 >/home/tenki/server.log 2>&1 &")
 ```
 
+### Running as another user
+
+Commands run as the session user. Set `user` to run one as another guest
+account: the guest resolves the name in its own account database and runs the
+command with that account's uid, groups, `HOME`, `USER` and `LOGNAME`, so
+`user="root"` gets uid 0 with full capabilities. A name the guest does not have
+fails the command instead of falling back to the session user, and a sandbox
+whose host or guest agent predates it refuses the command
+instead of running it as the session user. The command starts in the sandbox workdir unless
+you pass `cwd`, as any command does, and a directory the account cannot enter fails the command.
+`privileged=True` instead runs as root with the session user's environment; prefer `user="root"` unless you need that.
+
+```python
+sb.exec("sh", "-lc", "id -u && apt-get install -y jq", user="root")
+```
+
+File calls take the same user: `user=` on a read, write, their streams, stat, mkdir, remove or list
+acts with that account's exact permissions, so it reaches whatever the account can and nothing more, and files it
+creates are owned by it. Relative paths resolve against the sandbox workdir. Replacing an existing file needs write
+permission on that file and keeps its permission bits; writes never follow a final symlink and never set setuid,
+setgid or sticky bits. A sandbox whose host or guest agent predates it refuses the call before sending it.
+
+```python
+sb.fs.write_text("/home/alice/notes.txt", "hi", user="alice")
+```
+
 ### Timeouts
 
 Commands are unbounded by default — omit `timeout` or pass `0`. A positive
