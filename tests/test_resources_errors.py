@@ -99,6 +99,23 @@ def test_template_build_preserves_build_secret_key_provenance():
     assert converted.provenance.build_secret_keys == ("GIT_TOKEN", "NPM_TOKEN")
 
 
+def test_template_build_carries_users():
+    converted = template_build(
+        template_pb.TemplateBuild(
+            provenance=template_pb.TemplateBuildProvenance(default_user="user"),
+            failure=template_pb.TemplateBuildFailure(
+                code="BUILD_STEP_FAILED",
+                step=template_pb.TemplateBuildStepReference(kind="run", label="Step 1", user="root"),
+            ),
+        )
+    )
+
+    assert converted.provenance.default_user == "user"
+    assert converted.failure.step.user == "root"
+    plain = template_build(template_pb.TemplateBuild(provenance=template_pb.TemplateBuildProvenance()))
+    assert plain.provenance.default_user is None
+
+
 def test_template_create_rejects_invalid_resources():
     client = Client(rpc=FakeRPC())
 

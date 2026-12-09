@@ -593,6 +593,8 @@ class TemplateBuildStepReference:
     kind: str
     label: str
     name: str | None = None
+    # The user a run step ran as; None for the image's account.
+    user: str | None = None
 
 
 @dataclass(frozen=True)
@@ -623,6 +625,8 @@ class TemplateBuildProvenance:
     requested_git_ref: str | None = None
     resolved_git_commit_sha: str | None = None
     build_secret_keys: tuple[str, ...] = ()
+    # The default user the build recorded for sessions from its image.
+    default_user: str | None = None
 
 
 @dataclass(frozen=True)

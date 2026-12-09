@@ -92,6 +92,15 @@ _HTTP_READY_URL_RE = re.compile(
     r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/.*)?$"
 )
 _PACKAGE_RE = re.compile(r"^[^-\x00][^\x00]*$")
+# A passwd account name or a numeric uid.
+_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]*$|^(0|[1-9][0-9]*)$")
+
+
+def _valid_user(user: str) -> bool:
+    """An account name, or a uid the guest-agent resolves (at most 2147483647)."""
+    if len(user) > 32 or not _USER_RE.fullmatch(user):
+        return False
+    return not user[0].isdigit() or int(user) <= 2147483647
 
 
 def _enum(value: str, table: Mapping[str, int], field: str) -> int:
@@ -338,6 +347,20 @@ class TemplateSpec:
 
         return self._evolve(mutate)
 
+    def user(self, user: str) -> "TemplateSpec":
+        """Set the default user of sessions from this template.
+
+        ``user`` is a passwd name or a numeric uid. The build checks the account
+        exists and is not root after the last step; create it in a step, for
+        example ``run("useradd -m user", user="root")``. Other build steps
+        keep running as the image's account.
+        """
+
+        def mutate(p):
+            p.user = user
+
+        return self._evolve(mutate)
+
     def build_env(self, env: Mapping[str, str]) -> "TemplateSpec":
         """Merge persisted (non-secret) build-time environment variables."""
 
@@ -363,8 +386,13 @@ class TemplateSpec:
         name: str | None = None,
         workdir: str | None = None,
         timeout: int | None = None,
+        user: str | None = None,
     ) -> "TemplateSpec":
-        """Append a run step: a shell string (``sh -lc``) or an argv list."""
+        """Append a run step: a shell string (``sh -lc``) or an argv list.
+
+        ``user="root"`` runs the step as root; omitted runs it as the image's
+        account. No other user is accepted.
+        """
 
         def mutate(p):
             step = p.steps.add()
@@ -375,6 +403,8 @@ class TemplateSpec:
                 step.run.workdir = workdir
             if timeout is not None:
                 step.run.timeout_seconds = int(timeout)
+            if user is not None:
+                step.run.user = user
 
         return self._evolve(mutate)
 
@@ -856,6 +886,8 @@ def _validate_spec(p) -> list[str]:
         out.append("base.snapshot_id: must be a UUID")
 
     _check_path(out, p.workdir, "workdir", required=False)
+    if p.user and not _valid_user(p.user):
+        out.append("user: must be an account name or a uid without leading zeros (at most 2147483647), in at most 32 characters")
 
     if p.HasField("context"):
         ctx = p.context
@@ -901,6 +933,8 @@ def _validate_spec(p) -> list[str]:
             _check_path(out, step.run.workdir, f"{field}.run.workdir", required=False)
             if step.run.timeout_seconds > 86400:
                 out.append(f"{field}.run.timeout_seconds: must be at most 86400")
+            if step.run.user not in ("", "root"):
+                out.append(f'{field}.run.user: only "root" is accepted')
         elif op == "copy":
             if not step.copy.src or len(step.copy.src) > 4096:
                 out.append(f"{field}.copy.src: must be 1-4096 characters")

@@ -541,6 +541,9 @@ def template_build(proto) -> TemplateBuild | None:
             if proto.provenance.HasField("resolved_git_commit_sha")
             else None,
             build_secret_keys=tuple(proto.provenance.build_secret_keys),
+            default_user=proto.provenance.default_user
+            if proto.provenance.HasField("default_user")
+            else None,
         )
         if proto.HasField("provenance")
         else None,
@@ -562,6 +565,7 @@ def _template_build_step(proto) -> TemplateBuildStepReference:
         kind=proto.kind,
         label=proto.label,
         name=proto.name if proto.HasField("name") else None,
+        user=proto.user or None,
     )
 
 
