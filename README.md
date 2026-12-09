@@ -584,6 +584,18 @@ sb = client.create(sticky=True, max_duration=8 * 3600)
 assert sb.warnings[0].code == SandboxWarningCode.STICKY_OVERRIDES_MAX_DURATION
 ```
 
+## Snapshotting a sandbox
+
+`sb.snapshot()` snapshots a running sandbox and returns the snapshot once it is `READY`.
+`timeout` (300 seconds by default) bounds the wait: when it passes, `SnapshotWaitTimeoutError` is raised and the snapshot keeps being created.
+`wait=False` makes one synchronous create call instead of polling. That call also returns once the snapshot is `READY`, and `timeout` does not bound it.
+`AsyncSandbox.snapshot()` takes the same arguments.
+
+```python
+snapshot = sb.snapshot(name="after-setup")
+restored = client.create(snapshot_id=snapshot.id)
+```
+
 ## Forking a sandbox
 
 `sb.fork()` snapshots a running sandbox and starts new sandboxes that continue from its memory and disk while the source keeps running.

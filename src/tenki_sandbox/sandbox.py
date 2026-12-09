@@ -1062,9 +1062,13 @@ class Sandbox:
         ]
         return not matches or all(mount.state == "DETACHED" for mount in matches)
 
-    def snapshot(self, *, name: str | None = None, wait: bool = True):
+    def snapshot(
+        self, *, name: str | None = None, wait: bool = True, timeout: float = 300
+    ):
         if wait:
-            return self._client.snapshots.create_and_wait(self.id, name=name)
+            return self._client.snapshots.create_and_wait(
+                self.id, timeout=timeout, name=name
+            )
         return self._client.snapshots.create(self.id, name=name)
 
     def _git_operation(self, operation: str, args: dict[str, str]) -> str:
