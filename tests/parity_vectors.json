@@ -1,0 +1,112 @@
+{
+  "secret_file_paths": [
+    { "name": "When_path_is_under_workspace_then_should_accept", "path": "/workspace/app.env", "valid": true },
+    { "name": "When_path_is_under_tenki_home_then_should_accept", "path": "/home/tenki/.env", "valid": true },
+    { "name": "When_path_is_under_sandbox_home_then_should_accept", "path": "/home/sandbox/.env", "valid": true },
+    { "name": "When_path_is_nested_under_app_then_should_accept", "path": "/app/config/secrets.json", "valid": true },
+    { "name": "When_path_has_non_ascii_letters_then_should_accept", "path": "/workspace/café.env", "valid": true },
+    { "name": "When_path_has_a_delete_character_then_should_accept", "path": "/workspace/a\u007fb", "valid": true },
+    { "name": "When_segment_starts_with_line_separator_then_should_accept", "path": "/app/\u2028x", "valid": true },
+    { "name": "When_segment_ends_with_paragraph_separator_then_should_accept", "path": "/app/x\u2029", "valid": true },
+    { "name": "When_segment_is_three_dots_then_should_accept", "path": "/workspace/...", "valid": true },
+    { "name": "When_path_is_a_bare_root_then_should_reject", "path": "/workspace", "valid": false },
+    { "name": "When_path_is_a_root_with_trailing_slash_then_should_reject", "path": "/home/sandbox/", "valid": false },
+    { "name": "When_path_is_outside_the_allowed_roots_then_should_reject", "path": "/etc/passwd", "valid": false },
+    { "name": "When_path_is_another_users_home_then_should_reject", "path": "/home/other/.env", "valid": false },
+    { "name": "When_path_is_relative_then_should_reject", "path": "workspace/app.env", "valid": false },
+    {
+      "name": "When_path_climbs_out_with_dot_dot_then_should_reject",
+      "path": "/workspace/../etc/passwd",
+      "valid": false
+    },
+    { "name": "When_path_has_a_dot_segment_then_should_reject", "path": "/workspace/./app.env", "valid": false },
+    { "name": "When_path_has_an_empty_segment_then_should_reject", "path": "/workspace/a//b", "valid": false },
+    { "name": "When_path_has_a_trailing_slash_then_should_reject", "path": "/workspace/a/", "valid": false },
+    { "name": "When_path_has_a_nul_byte_then_should_reject", "path": "/workspace/a\u0000b", "valid": false },
+    { "name": "When_path_has_a_tab_then_should_reject", "path": "/workspace/a\tb", "valid": false },
+    { "name": "When_path_has_a_newline_then_should_reject", "path": "/workspace/a\nb", "valid": false },
+    { "name": "When_path_has_a_carriage_return_then_should_reject", "path": "/workspace/a\rb", "valid": false },
+    { "name": "When_path_has_start_of_heading_then_should_reject", "path": "/workspace/a\u0001b", "valid": false },
+    {
+      "name": "When_path_has_an_escape_character_then_should_reject",
+      "path": "/workspace/a\u001b[0mb",
+      "valid": false
+    },
+    { "name": "When_path_has_a_unit_separator_then_should_reject", "path": "/workspace/a\u001fb", "valid": false }
+  ],
+  "secret_file_names": [
+    { "name": "When_content_is_empty_then_should_find_no_names", "content": "", "names": [] },
+    {
+      "name": "When_content_has_one_marker_then_should_find_it",
+      "content": "TOKEN=secrets://TOKEN",
+      "names": ["TOKEN"]
+    },
+    {
+      "name": "When_markers_repeat_or_are_escaped_then_should_find_each_unescaped_name_once",
+      "content": "a=secrets://TOKEN,b=secrets://TOKEN,literal=\\secrets://IGNORE,header=\\secrets://API",
+      "names": ["TOKEN"]
+    },
+    {
+      "name": "When_markers_differ_then_should_keep_first_seen_order",
+      "content": "b=secrets://B a=secrets://A again=secrets://B",
+      "names": ["B", "A"]
+    },
+    {
+      "name": "When_name_has_dashes_and_digits_then_should_find_it",
+      "content": "secrets://TO-KEN_1",
+      "names": ["TO-KEN_1"]
+    },
+    {
+      "name": "When_name_is_followed_by_a_dot_then_should_stop_at_the_dot",
+      "content": "secrets://TOKEN.json",
+      "names": ["TOKEN"]
+    },
+    {
+      "name": "When_content_has_tabs_and_line_breaks_then_should_find_names",
+      "content": "A=secrets://A\n\tB=secrets://B\r\n",
+      "names": ["A", "B"]
+    },
+    { "name": "When_name_starts_with_a_digit_then_should_reject", "content": "secrets://1TOKEN", "names": null },
+    { "name": "When_marker_has_no_name_then_should_reject", "content": "TOKEN=secrets://", "names": null },
+    { "name": "When_content_has_a_nul_byte_then_should_reject", "content": "secrets://A\u0000", "names": null },
+    {
+      "name": "When_content_has_an_escape_character_then_should_reject",
+      "content": "\u001b[0msecrets://A",
+      "names": null
+    }
+  ],
+  "run_timeout_ms": [
+    { "name": "When_timeout_is_unset_then_should_send_unbounded", "timeout_ns": null, "want": 0 },
+    { "name": "When_timeout_is_negative_then_should_send_unbounded", "timeout_ns": -1000000000, "want": 0 },
+    { "name": "When_timeout_is_zero_then_should_send_unbounded", "timeout_ns": 0, "want": 0 },
+    { "name": "When_timeout_is_one_microsecond_then_should_send_one_millisecond", "timeout_ns": 1000, "want": 1 },
+    { "name": "When_timeout_is_half_a_millisecond_then_should_send_one_millisecond", "timeout_ns": 500000, "want": 1 },
+    {
+      "name": "When_timeout_is_just_under_a_millisecond_then_should_send_one_millisecond",
+      "timeout_ns": 999000,
+      "want": 1
+    },
+    { "name": "When_timeout_is_one_millisecond_then_should_send_one_millisecond", "timeout_ns": 1000000, "want": 1 },
+    { "name": "When_timeout_has_a_fractional_millisecond_then_should_round_down", "timeout_ns": 1500000, "want": 1 },
+    {
+      "name": "When_timeout_has_a_fractional_microsecond_then_should_round_down",
+      "timeout_ns": 1999700,
+      "want": 1
+    },
+    { "name": "When_timeout_is_two_milliseconds_then_should_send_two", "timeout_ns": 2000000, "want": 2 },
+    { "name": "When_timeout_is_1001_milliseconds_then_should_send_1001", "timeout_ns": 1001000000, "want": 1001 },
+    { "name": "When_timeout_is_4350_milliseconds_then_should_send_4350", "timeout_ns": 4350000000, "want": 4350 },
+    { "name": "When_timeout_is_30_seconds_then_should_send_30000", "timeout_ns": 30000000000, "want": 30000 },
+    {
+      "name": "When_timeout_is_the_largest_wire_value_then_should_send_it",
+      "timeout_ns": 4294967295000000,
+      "want": 4294967295
+    },
+    {
+      "name": "When_timeout_is_one_past_the_wire_limit_then_should_clamp",
+      "timeout_ns": 4294967296000000,
+      "want": 4294967295
+    },
+    { "name": "When_timeout_is_100_days_then_should_clamp", "timeout_ns": 8640000000000000, "want": 4294967295 }
+  ]
+}

@@ -1,11 +1,20 @@
 from __future__ import annotations
 
 import threading
+from datetime import timedelta
+from decimal import Decimal
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tenki_sandbox._pb import pb
+from tenki_sandbox._time import run_timeout_ms
+from tenki_sandbox.aio.process import AsyncProcess
+from tenki_sandbox.errors import InvalidArgumentError
 from tenki_sandbox.process import Process
+
+from _parity import PARITY_VECTORS
 
 SESSION_ID = "11111111-1111-1111-1111-111111111111"
 
@@ -45,19 +54,73 @@ def _result(**kwargs):
     return proc.wait(timeout=5)
 
 
-def test_start_frame_advertises_the_budget_to_the_guest():
-    rpc = ExitFrameRPC()
-    Process(rpc, SESSION_ID, ["start-server"], timeout=1.5).wait(timeout=5)
+def _timeout_inputs(ns):
+    if ns is None:
+        return [None]
+    if ns % 1000:
+        return [ns / 1_000_000_000]
+    return [ns / 1_000_000_000, timedelta(microseconds=ns // 1000)]
 
-    assert rpc.run_starts[0].timeout_ms == 1500
 
-
-@pytest.mark.parametrize("timeout", [None, 0, 0.0, -1])
-def test_absent_or_non_positive_budget_is_unbounded_on_the_wire(timeout):
+@pytest.mark.parametrize(
+    "timeout, want",
+    [
+        pytest.param(timeout, vector["want"], id=f"{vector['name']}-{type(timeout).__name__}")
+        for vector in PARITY_VECTORS["run_timeout_ms"]
+        for timeout in _timeout_inputs(vector["timeout_ns"])
+    ],
+)
+def test_run_timeout_ms_on_the_start_frame(timeout, want):
     rpc = ExitFrameRPC()
     Process(rpc, SESSION_ID, ["cmd"], timeout=timeout).wait(timeout=5)
 
-    assert rpc.run_starts[0].timeout_ms == 0
+    assert rpc.run_starts[0].timeout_ms == want
+
+
+@given(st.floats(allow_nan=False), st.floats(allow_nan=False))
+def test_run_timeout_ms_properties(x, y):
+    a, b = sorted((x, y))
+    got_a, got_b = run_timeout_ms(a), run_timeout_ms(b)
+
+    assert 0 <= got_a <= 0xFFFF_FFFF
+    assert (got_a == 0) == (a <= 0)
+    assert got_a <= got_b
+
+
+@given(st.integers(min_value=1, max_value=10**6 - 1), st.integers(min_value=1, max_value=9), st.data())
+def test_run_timeout_ms_floors_fractional_milliseconds(whole_ms, places, data):
+    fraction = 10**places - 1 - data.draw(st.integers(min_value=0, max_value=10**places - 1))
+
+    got = run_timeout_ms(float(f"{whole_ms * 10**places + fraction}e-{places + 3}"))
+
+    assert got == whole_ms
+
+
+@given(st.integers(min_value=-(10**13), max_value=10**13))
+def test_run_timeout_ms_agrees_for_seconds_and_timedelta(us):
+    assert run_timeout_ms(us / 1_000_000) == run_timeout_ms(timedelta(microseconds=us))
+
+
+@pytest.mark.parametrize("timeout", [float("nan"), Decimal("NaN")], ids=["float-nan", "decimal-nan"])
+def test_run_timeout_ms_rejects_nan(timeout):
+    with pytest.raises(InvalidArgumentError, match="timeout must not be NaN"):
+        run_timeout_ms(timeout)
+
+
+def test_sync_process_rejects_nan_timeout_before_starting():
+    rpc = ExitFrameRPC()
+    with pytest.raises(InvalidArgumentError, match="timeout must not be NaN"):
+        Process(rpc, SESSION_ID, ["cmd"], timeout=float("nan"))
+
+    assert rpc.run_starts == []
+
+
+async def test_async_process_rejects_nan_timeout_before_starting():
+    rpc = ExitFrameRPC()
+    with pytest.raises(InvalidArgumentError, match="timeout must not be NaN"):
+        await AsyncProcess.start(rpc, SESSION_ID, ["cmd"], timeout=float("nan"))
+
+    assert rpc.run_starts == []
 
 
 def test_timed_out_frame_is_not_ok_even_with_exit_code_zero():

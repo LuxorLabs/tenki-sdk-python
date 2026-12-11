@@ -8,7 +8,7 @@ from typing import Iterable, Iterator, Sequence
 import grpc
 
 from ._pb import pb
-from ._time import duration_ms
+from ._time import run_timeout_ms
 from .errors import (
     RUN_AS_USER_UNSUPPORTED,
     CapabilityUnavailableError,
@@ -320,7 +320,7 @@ class Process:
                 cwd=cwd or "",
                 env=dict(env or {}),
                 stream_stdin=True,
-                timeout_ms=duration_ms(timeout),
+                timeout_ms=run_timeout_ms(timeout),
                 privileged=privileged,
                 user=user or "",
                 with_secrets=with_secrets,
