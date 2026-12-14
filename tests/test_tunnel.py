@@ -5,6 +5,7 @@ import queue
 import threading
 
 import pytest
+from _fakes import FakeTunnelRPC as FakeRPC
 
 from tenki_sandbox._pb import pb
 from tenki_sandbox.errors import CapabilityUnavailableError, PrimitiveTimeoutError
@@ -18,7 +19,6 @@ from tenki_sandbox.tunnel import (
     open_host_port_tunnel,
     open_resilient_host_port_tunnel,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -53,16 +53,6 @@ def _make_tunnel_no_thread(frames=None, host_addr="127.0.0.1:9000"):
     t._callbacks = []
     t._closed = False
     return t, outbound
-
-
-class FakeRPC:
-    def __init__(self, frames):
-        self._frames = frames
-
-    def host_port_tunnel(self, request_iter):
-        # drain in background
-        threading.Thread(target=lambda: list(request_iter), daemon=True).start()
-        return iter(self._frames)
 
 
 class ErrorRPC:

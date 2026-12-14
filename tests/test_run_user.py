@@ -10,7 +10,7 @@ import pytest
 from tenki_sandbox._pb import pb
 from tenki_sandbox.errors import CapabilityUnavailableError, InvalidArgumentError
 
-from test_async_process_fs import FakeDataPlaneRPC, _sandbox
+from test_process_fs_preview import FakeDataPlaneRPC, _sandbox
 from test_process_fs_preview import FakeRPC, create_test_sandbox
 
 EXPECTED = [("root", False), ("", False), ("dev", False), ("root", False), ("", True), ("root", True)]

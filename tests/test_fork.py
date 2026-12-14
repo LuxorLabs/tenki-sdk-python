@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from _fakes import _FakeRPCError
 from google.protobuf.any_pb2 import Any
 
 from tenki_sandbox import (
@@ -15,29 +16,11 @@ from tenki_sandbox import (
 from tenki_sandbox._pb import pb
 from tenki_sandbox._transport import GrpcConfig, GrpcSandboxRPC
 from tenki_sandbox.aio._transport import AsyncGrpcSandboxRPC
-from tenki_sandbox.errors import SandboxError, _grpc_status_message_class, map_rpc_error
+from tenki_sandbox.errors import SandboxError, map_rpc_error
 
 
 def _session(sid: str, name: str = "", state=pb.SESSION_STATE_RUNNING):
     return pb.SandboxSession(id=sid, name=name, state=state, owner_type="SERVICE", owner_id="self")
-
-
-class _FakeRPCError(Exception):
-    def __init__(self, code_name: str, message: str, details=()):
-        super().__init__(message)
-        self._code_name = code_name
-        self._message = message
-        status = _grpc_status_message_class()(message=message, details=list(details))
-        self._status = status.SerializeToString()
-
-    def code(self):
-        return type("Code", (), {"name": self._code_name})()
-
-    def details(self):
-        return self._message
-
-    def trailing_metadata(self):
-        return (("grpc-status-details-bin", self._status),)
 
 
 def _partial_failure() -> _FakeRPCError:

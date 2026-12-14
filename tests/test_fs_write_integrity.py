@@ -3,14 +3,13 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from _fakes import FakeRPCError
 
 from tenki_sandbox import FileNotFoundError, IncompleteWriteError, SandboxError
 from tenki_sandbox._pb import pb
 from tenki_sandbox.aio.fs import AsyncSandboxFS
 from tenki_sandbox.errors import map_rpc_error, map_write_error
 from tenki_sandbox.fs import SandboxFS
-
-from _async_fakes import FakeRPCError
 
 PATH = "/home/tenki/out.bin"
 CHUNKS = [b"hello ", b"world"]

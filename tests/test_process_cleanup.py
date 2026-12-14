@@ -4,7 +4,7 @@ import pytest
 
 from tenki_sandbox import errors
 from tenki_sandbox._pb import pb
-from test_async_process_fs import FakeDataPlaneRPC, _sandbox
+from test_process_fs_preview import FakeDataPlaneRPC, _sandbox
 from test_process_fs_preview import FakeRPC, create_test_sandbox
 
 

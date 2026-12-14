@@ -3,10 +3,9 @@ from __future__ import annotations
 import importlib.util
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
-
+from _fakes import FakeClient
 
 os.environ.setdefault("TENKI_WORKSPACE_ID", "01900000-0000-7000-8000-000000000001")
 
@@ -15,47 +14,6 @@ _SPEC = importlib.util.spec_from_file_location("template_builder_example", _EXAM
 assert _SPEC is not None and _SPEC.loader is not None
 example = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(example)
-
-
-class FakeTemplates:
-    def __init__(self) -> None:
-        self.spec = None
-
-    def create(self, *, spec, **_kwargs):
-        self.spec = spec
-        return SimpleNamespace(name="node-api", spec_hash="sha256:test")
-
-    def build(self, *_args, **_kwargs):
-        image = SimpleNamespace(ref="acme/node-api", digest_ref="acme/node-api@sha256:test")
-        return SimpleNamespace(image=image)
-
-
-class FakeSandbox:
-    def __init__(self, metadata: dict[str, str] | None = None) -> None:
-        self.exec_args = None
-        self.closed = False
-        self.info = SimpleNamespace(runtime_state="READY", metadata=metadata or {})
-
-    def exec(self, *args):
-        self.exec_args = args
-        return SimpleNamespace(stdout_text="ready\n")
-
-    def refresh(self):
-        return self.info
-
-    def close(self) -> None:
-        self.closed = True
-
-
-class FakeClient:
-    def __init__(self, metadata: dict[str, str] | None = None) -> None:
-        self.templates = FakeTemplates()
-        self.sandbox = FakeSandbox(metadata)
-        self.create_kwargs = None
-
-    def create(self, **kwargs):
-        self.create_kwargs = kwargs
-        return self.sandbox
 
 
 def test_filesystem_example_declares_boot_runtime_and_uses_variadic_exec():

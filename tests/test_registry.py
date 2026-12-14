@@ -1,10 +1,23 @@
 from __future__ import annotations
 
 import pytest
+from _fakes import (
+    _ART_UUID,
+    _GRANT_UUID,
+    _SNAP_UUID,
+    _TGT_WS_UUID,
+    _WS_UUID,
+)
+from _fakes import FakeRegistryRPC as FakeRPC
+from _fakes import RegistryFakeRpcError as FakeRpcError
 
 from tenki_sandbox import AsyncClient, Client
 from tenki_sandbox._pb import registry_pb
-from tenki_sandbox.errors import PermissionDeniedError, RegistryImageNotFoundError, map_rpc_error
+from tenki_sandbox.errors import (
+    PermissionDeniedError,
+    RegistryImageNotFoundError,
+    map_rpc_error,
+)
 from tenki_sandbox.models import (
     RegistryImage,
     RegistryImageDetail,
@@ -16,147 +29,14 @@ from tenki_sandbox.models import (
     ResolvedRegistryRef,
 )
 
-
 # ---------------------------------------------------------------------------
 # Proto helpers
 # ---------------------------------------------------------------------------
-
-_ART_UUID = "11111111-1111-1111-1111-111111111111"
-_WS_UUID = "22222222-2222-2222-2222-222222222222"
-_GRANT_UUID = "44444444-4444-4444-4444-444444444444"
-_SNAP_UUID = "55555555-5555-5555-5555-555555555555"
-_TGT_WS_UUID = "66666666-6666-6666-6666-666666666666"
-
-
-def _proto_art(**kwargs) -> registry_pb.RegistryImage:
-    defaults = dict(
-        id=_ART_UUID,
-        workspace_id=_WS_UUID,
-        workspace_slug="acme",
-        name="my-art",
-        kind=registry_pb.REGISTRY_IMAGE_KIND_SNAPSHOT,
-        visibility=registry_pb.REGISTRY_VISIBILITY_PRIVATE,
-    )
-    defaults.update(kwargs)
-    return registry_pb.RegistryImage(**defaults)
-
-
-def _proto_image(**kwargs) -> registry_pb.RegistryImage:
-    defaults = dict(
-        id=_ART_UUID,
-        workspace_id=_WS_UUID,
-        workspace_slug="acme",
-        name="my-art",
-        kind=registry_pb.REGISTRY_IMAGE_KIND_SNAPSHOT,
-        visibility=registry_pb.REGISTRY_VISIBILITY_SHARED,
-    )
-    defaults.update(kwargs)
-    return registry_pb.RegistryImage(**defaults)
-
-
-def _proto_summary(**kwargs) -> registry_pb.RegistryImageSummary:
-    defaults = dict(
-        id=_ART_UUID,
-        workspace_id=_WS_UUID,
-        workspace_slug="acme",
-        name="my-art",
-        kind=registry_pb.REGISTRY_IMAGE_KIND_SNAPSHOT,
-        visibility=registry_pb.REGISTRY_VISIBILITY_PRIVATE,
-    )
-    defaults.update(kwargs)
-    return registry_pb.RegistryImageSummary(**defaults)
-
-
-def _proto_detail(**kwargs) -> registry_pb.RegistryImageDetail:
-    art = _proto_art()
-    return registry_pb.RegistryImageDetail(image=art, **kwargs)
-
-
-def _proto_grant(**kwargs) -> registry_pb.RegistryShareGrant:
-    defaults = dict(
-        id=_GRANT_UUID,
-        image_id=_ART_UUID,
-        owner_workspace_id=_WS_UUID,
-        target_workspace_id=_TGT_WS_UUID,
-        current_snapshot_id=_SNAP_UUID,
-    )
-    defaults.update(kwargs)
-    return registry_pb.RegistryShareGrant(**defaults)
 
 
 # ---------------------------------------------------------------------------
 # Fake RPC
 # ---------------------------------------------------------------------------
-
-class FakeRPC:
-    def __init__(self):
-        self.called = {}
-        self.last_req = {}
-
-    def _record(self, name, req):
-        self.called[name] = True
-        self.last_req[name] = req
-
-    def list_registry_images(self, req):
-        self._record("list_registry_images", req)
-        return registry_pb.ListRegistryImagesResponse(images=[_proto_summary()])
-
-    def get_registry_image(self, req):
-        self._record("get_registry_image", req)
-        return registry_pb.GetRegistryImageResponse(detail=_proto_detail())
-
-    def resolve_registry_ref(self, req):
-        self._record("resolve_registry_ref", req)
-        return registry_pb.ResolveRegistryRefResponse(
-            resolved=registry_pb.ResolvedRegistryRef(
-                image_id=_ART_UUID,
-                owning_workspace_id=_WS_UUID,
-                owning_workspace_slug="acme",
-                image_name="my-art",
-                kind=registry_pb.REGISTRY_IMAGE_KIND_SNAPSHOT,
-                visibility=registry_pb.REGISTRY_VISIBILITY_PRIVATE,
-            )
-        )
-
-    def publish_registry_image(self, req):
-        self._record("publish_registry_image", req)
-        return registry_pb.PublishRegistryImageResponse(image=_proto_art(), snapshot_id=_SNAP_UUID)
-
-    def set_registry_image_visibility(self, req):
-        self._record("set_registry_image_visibility", req)
-        return registry_pb.SetRegistryImageVisibilityResponse(image=_proto_art())
-
-    def delete_registry_image(self, req):
-        self._record("delete_registry_image", req)
-        return registry_pb.DeleteRegistryImageResponse(image=_proto_art())
-
-    def delete_registry_image_version(self, req):
-        self._record("delete_registry_image_version", req)
-        return registry_pb.DeleteRegistryImageVersionResponse(
-            image_id=_ART_UUID,
-            snapshot_id=_SNAP_UUID,
-        )
-
-    def share_image(self, req):
-        self._record("share_image", req)
-        return registry_pb.ShareImageResponse(
-            image=_proto_image(),
-            current_snapshot_id=_SNAP_UUID,
-            digest_ref="acme/my-art@" + _SNAP_UUID,
-            grant=_proto_grant(),
-        )
-
-    def revoke_registry_share_grant(self, req):
-        self._record("revoke_registry_share_grant", req)
-        return registry_pb.RevokeRegistryShareGrantResponse(grant=_proto_grant())
-
-    def list_registry_share_grants(self, req):
-        self._record("list_registry_share_grants", req)
-        return registry_pb.ListRegistryShareGrantsResponse(grants=[_proto_grant()])
-
-    def unshare_registry_image(self, req):
-        self._record("unshare_registry_image", req)
-        return registry_pb.UnshareRegistryImageResponse(image=_proto_art())
 
 
 class AsyncFakeRPC(FakeRPC):
@@ -166,24 +46,6 @@ class AsyncFakeRPC(FakeRPC):
             image_id=_ART_UUID,
             snapshot_id=_SNAP_UUID,
         )
-
-
-class FakeCode:
-    def __init__(self, name):
-        self.name = name
-
-
-class FakeRpcError(Exception):
-    def __init__(self, code, details):
-        super().__init__(details)
-        self._code = FakeCode(code)
-        self._details = details
-
-    def code(self):
-        return self._code
-
-    def details(self):
-        return self._details
 
 
 # ---------------------------------------------------------------------------

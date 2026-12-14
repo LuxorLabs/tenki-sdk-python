@@ -1,6 +1,6 @@
 from tenki_sandbox._pb import pb
-from test_async_process_fs import FakeDataPlaneRPC, _sandbox
-from test_async_process_fs import TransientRunError as AsyncTransientRunError
+from test_process_fs_preview import FakeDataPlaneRPC, _sandbox
+from test_process_fs_preview import AsyncTransientRunError
 from test_process_fs_preview import FakeRPC, TransientRunError, create_test_sandbox
 
 FRAMES = [

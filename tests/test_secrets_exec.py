@@ -3,7 +3,7 @@ from __future__ import annotations
 from tenki_sandbox import SecretsRefresh, SecretVersion
 from tenki_sandbox._pb import pb
 
-from test_async_process_fs import FakeDataPlaneRPC, _sandbox
+from test_process_fs_preview import FakeDataPlaneRPC, _sandbox
 from test_process_fs_preview import FakeRPC, create_test_sandbox
 
 

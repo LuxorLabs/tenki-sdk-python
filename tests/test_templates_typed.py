@@ -1,6 +1,14 @@
+
 import threading
 
 import pytest
+from _fakes import (
+    BUILD_ID,
+    DIGEST,
+    TEMPLATE_ID,
+    FakeTemplatesRPC,
+    _build_proto,
+)
 from google.protobuf.any_pb2 import Any
 
 from tenki_sandbox import (
@@ -13,7 +21,7 @@ from tenki_sandbox import (
     TemplateSpec,
 )
 from tenki_sandbox._internal.proto.buf.validate import validate_pb2
-from tenki_sandbox._pb import registry_pb, template_pb
+from tenki_sandbox._pb import template_pb
 from tenki_sandbox.aio.resources import AsyncTemplates
 from tenki_sandbox.client import build_create_session_request
 from tenki_sandbox.errors import (
@@ -24,111 +32,6 @@ from tenki_sandbox.errors import (
 )
 from tenki_sandbox.models import Template, TemplateBuild
 from tenki_sandbox.resources import Templates
-
-TEMPLATE_ID = "0190a5a0-0000-7000-8000-00000000000a"
-BUILD_ID = "0190a5a0-0000-7000-8000-00000000000b"
-DIGEST = "sha256:" + "a" * 64
-
-
-def _template_proto(spec_proto=None):
-    proto = template_pb.Template(
-        id=TEMPLATE_ID, workspace_id="0190a5a0-0000-7000-8000-000000000001", name="node-api"
-    )
-    if spec_proto is not None:
-        proto.builder_spec.CopyFrom(spec_proto)
-        proto.spec_hash = DIGEST
-        proto.definition_mode = template_pb.TEMPLATE_DEFINITION_MODE_TYPED
-    return proto
-
-
-def _build_proto(state, events=(), with_image=False, failure=None):
-    proto = template_pb.TemplateBuild(id=BUILD_ID, template_id=TEMPLATE_ID, state=state)
-    for i, data in enumerate(events):
-        event = proto.events.add()
-        event.log.phase = "execute"
-        event.log.stream = template_pb.TEMPLATE_BUILD_LOG_STREAM_STDOUT
-        event.log.data = data
-        event.log.step.index = i
-    if with_image:
-        proto.image.CopyFrom(
-            registry_pb.RegistryImage(
-                id="0190a5a0-0000-7000-8000-000000000003",
-                workspace_id="0190a5a0-0000-7000-8000-000000000001",
-                workspace_slug="acme",
-                name="node-api",
-            )
-        )
-        proto.image_digest = DIGEST
-        proto.image_digest_ref = f"acme/node-api@{DIGEST}"
-        proto.spec_hash = DIGEST
-    if failure is not None:
-        proto.failure.code = failure
-        proto.failure.message = "step failed"
-    return proto
-
-
-class FakeTemplatesRPC:
-    def __init__(self, build_states=None, create_error=None, warnings=()):
-        self.requests = []
-        self.build_states = list(build_states or [])
-        self.create_error = create_error
-        self.warnings = list(warnings)
-
-    def create_template(self, req):
-        self.requests.append(("create_template", req))
-        if self.create_error is not None:
-            raise self.create_error
-        return template_pb.CreateTemplateResponse(
-            template=_template_proto(
-                req.builder_spec if req.HasField("builder_spec") else None
-            ),
-            warnings=self.warnings,
-        )
-
-    def update_template(self, req):
-        self.requests.append(("update_template", req))
-        return template_pb.UpdateTemplateResponse(
-            template=_template_proto(
-                req.builder_spec if req.HasField("builder_spec") else None
-            ),
-            warnings=self.warnings,
-        )
-
-    def get_template(self, req):
-        self.requests.append(("get_template", req))
-        return template_pb.GetTemplateResponse(template=_template_proto())
-
-    def delete_template(self, req):
-        self.requests.append(("delete_template", req))
-        return template_pb.DeleteTemplateResponse(template=_template_proto())
-
-    def build_template(self, req):
-        self.requests.append(("build_template", req))
-        return template_pb.BuildTemplateResponse(
-            build=_build_proto(template_pb.TEMPLATE_BUILD_STATE_PENDING),
-            warnings=self.warnings,
-        )
-
-    def get_template_build(self, req):
-        self.requests.append(("get_template_build", req))
-        return template_pb.GetTemplateBuildResponse(build=self.build_states.pop(0))
-
-    def list_active_template_builds(self, req):
-        self.requests.append(("list_active_template_builds", req))
-        return template_pb.ListActiveTemplateBuildsResponse(
-            builds=[
-                _build_proto(template_pb.TEMPLATE_BUILD_STATE_BUILDING),
-                _build_proto(template_pb.TEMPLATE_BUILD_STATE_PENDING),
-            ]
-        )
-
-    def cancel_template_build(self, req):
-        self.requests.append(("cancel_template_build", req))
-        return template_pb.CancelTemplateBuildResponse(
-            build=_build_proto(
-                template_pb.TEMPLATE_BUILD_STATE_FAILED, failure="BUILD_CANCELLED"
-            )
-        )
 
 
 class AsyncFakeTemplatesRPC(FakeTemplatesRPC):

@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
-from google.protobuf.timestamp_pb2 import Timestamp
+from _fakes import FakeClock, _snap
+from _fakes import FakeSnapshotsExtrasRPC as FakeRPC
 
 from tenki_sandbox import (
     Client,
@@ -16,79 +17,9 @@ from tenki_sandbox import (
 )
 from tenki_sandbox._pb import pb
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _snap(
-    snapshot_id="snap-1",
-    session_id="sess-1",
-    state=pb.SNAPSHOT_STATE_READY,
-    durability_state=pb.SNAPSHOT_DURABILITY_STATE_DURABLE,
-    name=None,
-    failure_reason="",
-    raw_image_available=False,
-    propagation_error="",
-) -> pb.Snapshot:
-    s = pb.Snapshot(
-        id=snapshot_id,
-        session_id=session_id,
-        state=state,
-        failure_reason=failure_reason,
-        durability_state=durability_state,
-        raw_image_available=raw_image_available,
-        propagation_error=propagation_error,
-    )
-    if name is not None:
-        s.name = name
-    return s
-
-
-class FakeRPC:
-    def __init__(self, snapshots=None):
-        self._snapshots = snapshots or []
-        self.list_session_req = None
-        self.list_workspace_req = None
-        self.list_dangling_req = None
-        self.update_req = None
-        self.download_url_req = None
-        self._get_snap = None
-        self.create_req = None
-
-    def list_session_snapshots(self, req):
-        self.list_session_req = req
-        return pb.ListSessionSnapshotsResponse(snapshots=self._snapshots)
-
-    def list_workspace_snapshots(self, req):
-        self.list_workspace_req = req
-        return pb.ListWorkspaceSnapshotsResponse(snapshots=self._snapshots)
-
-    def list_dangling_snapshots(self, req):
-        self.list_dangling_req = req
-        return pb.ListDanglingSnapshotsResponse(snapshots=self._snapshots)
-
-    def update_snapshot(self, req):
-        self.update_req = req
-        return pb.UpdateSnapshotResponse(snapshot=_snap(snapshot_id=req.snapshot_id))
-
-    def create_snapshot(self, req):
-        self.create_req = req
-        return pb.CreateSnapshotResponse(
-            snapshot=_snap(session_id=req.session_id, state=pb.SNAPSHOT_STATE_CREATING)
-        )
-
-    def get_snapshot(self, req):
-        return pb.GetSnapshotResponse(snapshot=self._get_snap or _snap())
-
-    def get_snapshot_download_url(self, req):
-        self.download_url_req = req
-        expires_at = Timestamp()
-        expires_at.FromDatetime(datetime(2030, 1, 1, tzinfo=timezone.utc))
-        return pb.GetSnapshotDownloadURLResponse(
-            url="https://example.test/raw-image", expires_at=expires_at
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -444,19 +375,6 @@ def test_wait_ready_timeout_explains_how_to_keep_waiting():
     ) as excinfo:
         Client(rpc=rpc).snapshots.wait_ready("snap-1", timeout=0.01)
     assert isinstance(excinfo.value, TimeoutError)
-
-
-class FakeClock:
-    def __init__(self):
-        self.now = 0.0
-        self.sleeps = []
-
-    def monotonic(self):
-        return self.now
-
-    def sleep(self, seconds):
-        self.sleeps.append(seconds)
-        self.now += seconds
 
 
 class BecomesReadyRPC(FakeRPC):

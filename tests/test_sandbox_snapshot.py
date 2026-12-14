@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from _async_fakes import FakeControlRPC
+from _fakes import FakeControlRPC
 
 from tenki_sandbox import AsyncClient, Client
 from tenki_sandbox._pb import pb

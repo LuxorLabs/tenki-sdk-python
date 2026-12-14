@@ -1,12 +1,6 @@
-"""Transport-level envelope coverage.
-
-The fs/process tests drive a fake RPC that returns inner responses directly, so
-they never exercise the envelope handling in `data_plane`. A unary RPC missing
-from either map leaves callers holding the envelope, and attribute access on the
-inner message then fails at runtime.
-"""
 
 import pytest
+from _fakes import _FakeEnvelope
 
 from tenki_sandbox._pb import pb
 from tenki_sandbox.data_plane import (
@@ -15,15 +9,19 @@ from tenki_sandbox.data_plane import (
     _unwrap_response,
 )
 
+"""Transport-level envelope coverage.
+
+The fs/process tests drive a fake RPC that returns inner responses directly, so
+they never exercise the envelope handling in `data_plane`. A unary RPC missing
+from either map leaves callers holding the envelope, and attribute access on the
+inner message then fails at runtime.
+"""
+
+
 # Streamed in, streamed out, or both: these do not use the unary envelope maps.
 _STREAM_IN_OR_OUT = {"run", "dial", "host_port_tunnel", "read_file_stream", "write_file_stream"}
 
 _UNARY_RPCS = sorted(set(GrpcDataPlaneRPC._methods) - _STREAM_IN_OR_OUT)
-
-
-class _FakeEnvelope:
-    def __init__(self, response):
-        self.response = response
 
 
 @pytest.mark.parametrize("name", _UNARY_RPCS)

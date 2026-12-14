@@ -3,41 +3,10 @@ from __future__ import annotations
 import warnings
 
 import pytest
+from _fakes import FakeSandboxUpdateRPC as FakeRPC
 
 from tenki_sandbox import Client, SandboxWarningCode, SandboxWarningNotification
 from tenki_sandbox._pb import pb
-
-
-def _make_session(**kwargs) -> pb.SandboxSession:
-    defaults = dict(id="sess-1", name="my-box", state=pb.SESSION_STATE_RUNNING)
-    defaults.update(kwargs)
-    return pb.SandboxSession(**defaults)
-
-
-class FakeRPC:
-    def __init__(self):
-        self.update_request = None
-        self.ssh_keys_request = None
-        self.update_warnings = []
-
-    def create_session(self, req):
-        return pb.CreateSessionResponse(session=_make_session())
-
-    def get_session(self, req):
-        return pb.GetSessionResponse(session=_make_session())
-
-    def update_session(self, req):
-        self.update_request = req
-        response = pb.UpdateSessionResponse(
-            session=_make_session(name=req.name or "my-box")
-        )
-        for code, message in self.update_warnings:
-            response.warnings.add(code=code, message=message)
-        return response
-
-    def update_ssh_authorized_keys(self, req):
-        self.ssh_keys_request = req
-        return pb.UpdateSSHAuthorizedKeysResponse()
 
 
 def test_update_name():

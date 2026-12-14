@@ -5,11 +5,15 @@ import queue
 import threading
 
 import pytest
+from _fakes import FakeDialRPC as FakeRPC
 
 from tenki_sandbox._pb import pb
 from tenki_sandbox.dial import DialConn, open_dial_conn
-from tenki_sandbox.errors import CapabilityUnavailableError, PrimitiveTimeoutError, SandboxError
-
+from tenki_sandbox.errors import (
+    CapabilityUnavailableError,
+    PrimitiveTimeoutError,
+    SandboxError,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -30,20 +34,6 @@ def _make_conn_no_thread(frames):
     conn._done = threading.Event()
     # Do NOT start pump thread — tests call _pump directly when needed
     return conn, outbound
-
-
-class FakeRPC:
-    """Minimal RPC that returns a canned iterator for dial()."""
-
-    def __init__(self, frames):
-        self._frames = frames
-        self.requests = []
-
-    def dial(self, request_iter, timeout=None):
-        # Consume request_iter in background so the generator doesn't block
-        t = threading.Thread(target=lambda: list(request_iter), daemon=True)
-        t.start()
-        return iter(self._frames)
 
 
 class ErrorRPC:

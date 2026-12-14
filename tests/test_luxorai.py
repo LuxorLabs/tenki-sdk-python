@@ -7,12 +7,16 @@ from datetime import datetime, timedelta, timezone
 from importlib.metadata import version
 
 import grpc
-import luxor_ai
 import pytest
-import tenki_sandbox
 from _client_metadata import EXPECTED_CLIENT_METADATA
+from _fakes import _FakeSandbox
+
+import luxor_ai
+import tenki_sandbox
 from tenki_sandbox import AsyncClient, Client, WorkspaceClient
-from tenki_sandbox._internal.proto.tenki.cloud.workspace.v1beta1 import secrets_pb2 as pb
+from tenki_sandbox._internal.proto.tenki.cloud.workspace.v1beta1 import (
+    secrets_pb2 as pb,
+)
 from tenki_sandbox._internal.proto.tenki.cloud.workspace.v1beta1 import secrets_pb2_grpc
 from tenki_sandbox._pb import pb as sandbox_pb
 from tenki_sandbox._transport import (
@@ -161,11 +165,6 @@ def _credential(value: str) -> sandbox_pb.SessionCredential:
     credential = sandbox_pb.SessionCredential(credential=value)
     credential.expires_at.FromDatetime(datetime.now(timezone.utc) + timedelta(hours=1))
     return credential
-
-
-class _FakeSandbox:
-    id = "sess-1"
-    _client = None
 
 
 def test_sync_data_plane_sends_client_metadata():

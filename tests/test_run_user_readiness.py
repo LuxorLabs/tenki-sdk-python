@@ -96,7 +96,7 @@ def test_user_exec_on_a_failed_route_reports_the_data_plane_not_the_host():
 
 
 async def test_async_user_exec_keeps_waiting_while_the_route_is_not_ready():
-    from test_async_process_fs import _sandbox
+    from test_process_fs_preview import _sandbox
     from test_run_user import AsyncHostRPC
 
     class AsyncPlacingHostRPC(AsyncHostRPC):

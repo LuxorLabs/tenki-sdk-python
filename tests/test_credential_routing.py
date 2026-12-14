@@ -13,6 +13,9 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from _fakes import _FakeClient
+from _fakes import _RoutingSandbox as _FakeSandbox
+
 from tenki_sandbox._convert import sandbox_info
 from tenki_sandbox._pb import pb
 from tenki_sandbox.data_plane import (
@@ -24,14 +27,6 @@ from tenki_sandbox.sandbox import Sandbox
 
 NODE_A = "https://node-a.sandbox.test"
 NODE_B = "https://node-b.sandbox.test"
-
-
-class _FakeSandbox:
-    id = "sess-1"
-    _client = None
-
-    def _renew_data_plane(self) -> str:
-        return ""
 
 
 def _credential(value: str) -> pb.SessionCredential:
@@ -114,11 +109,6 @@ class _TerminateRpc:
                 owner_id="self",
             )
         )
-
-
-class _FakeClient:
-    def __init__(self, rpc) -> None:
-        self._rpc = rpc
 
 
 def _sandbox(rpc) -> Sandbox:
