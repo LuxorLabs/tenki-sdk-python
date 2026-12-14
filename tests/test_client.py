@@ -789,3 +789,10 @@ def test_async_client_enables_http2_keepalive():
     assert client._rpc._channel_options == CHANNEL_OPTIONS
     assert set(KEEPALIVE_CHANNEL_OPTIONS) <= set(CHANNEL_OPTIONS)
     assert dict(KEEPALIVE_CHANNEL_OPTIONS)["grpc.keepalive_time_ms"] == 30_000
+
+
+def test_sync_and_async_create_document_tags_limits():
+    for method in (Client.create, AsyncClient.create):
+        doc = method.__doc__ or ""
+        assert "``tags`` holds at most 20 tags." in doc
+        assert "at most 32 characters" in doc

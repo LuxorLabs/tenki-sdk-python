@@ -179,6 +179,9 @@ class AsyncClient:
         ``disk_size_gb`` is 5-100 GiB: a create with no ``image``, ``snapshot_id`` or
         ``from_template_spec`` defaults to 5, while one with a source inherits
         that source's disk unless this is set.
+        ``tags`` holds at most 20 tags. Each is trimmed and lowercased, then must be
+        at most 32 characters of ``a-z``, ``0-9``, ``_``, ``:``, ``.`` or ``-``,
+        starting with a letter or digit.
 
         ``allow_domains``/``allow_cidrs`` restrict outbound access; both are
         ignored when ``allow_outbound`` is false. An ``allow_domains`` entry is
