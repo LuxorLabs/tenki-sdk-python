@@ -108,5 +108,112 @@
       "want": 4294967295
     },
     { "name": "When_timeout_is_100_days_then_should_clamp", "timeout_ns": 8640000000000000, "want": 4294967295 }
+  ],
+  "commands": [
+    { "count": 0, "valid": false },
+    { "count": 65536, "valid": true },
+    { "count": 65537, "valid": false }
+  ],
+  "step_names": [
+    { "count": 128, "valid": true },
+    { "count": 129, "valid": false }
+  ],
+  "backoff": [
+    {
+      "attempt": 0,
+      "base": 100
+    },
+    {
+      "attempt": 1,
+      "base": 100
+    },
+    {
+      "attempt": 2,
+      "base": 200
+    },
+    {
+      "attempt": 7,
+      "base": 5000
+    },
+    {
+      "attempt": 64,
+      "base": 5000
+    },
+    {
+      "attempt": 1025,
+      "base": 5000
+    }
+  ],
+  "gateways": [
+    {
+      "url": "https://api.example.org/v1",
+      "host": "sandbox-gateway.example.org"
+    },
+    {
+      "url": "https://APP.Example.org:8443/a?q=1#x",
+      "host": "sandbox-gateway.example.org:8443"
+    },
+    {
+      "url": "https://user:secret@example.org/a",
+      "host": "sandbox-gateway.example.org"
+    }
+  ],
+  "reasons": [
+    {
+      "reason": "exit",
+      "cause": ""
+    },
+    {
+      "reason": "session_terminated",
+      "cause": ""
+    },
+    {
+      "reason": "session_terminated:  disk_full : extra:detail",
+      "cause": "disk_full"
+    },
+    {
+      "reason": "session_terminated::detail",
+      "cause": ""
+    }
+  ],
+  "git_failures": [
+    {
+      "stderr": "early EOF",
+      "retryable": true
+    },
+    {
+      "stderr": "HTTP 503: Permission denied",
+      "retryable": false
+    },
+    {
+      "stderr": "unexpected failure",
+      "retryable": false
+    },
+    {
+      "stderr": "Authentication failed: TLS",
+      "retryable": false
+    }
+  ],
+  "output": [
+    {
+      "text": "a🌍b",
+      "limit": 0,
+      "kept": 6
+    },
+    {
+      "text": "a🌍b",
+      "limit": 3,
+      "kept": 3
+    },
+    {
+      "text": "a🌍b",
+      "limit": 6,
+      "kept": 6
+    },
+    {
+      "text": "a🌍b",
+      "limit": 7,
+      "kept": 6
+    }
   ]
 }

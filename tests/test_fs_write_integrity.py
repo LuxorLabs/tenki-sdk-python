@@ -4,12 +4,14 @@ import asyncio
 
 import pytest
 from _fakes import FakeRPCError
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tenki_sandbox import FileNotFoundError, IncompleteWriteError, SandboxError
 from tenki_sandbox._pb import pb
 from tenki_sandbox.aio.fs import AsyncSandboxFS
 from tenki_sandbox.errors import map_rpc_error, map_write_error
-from tenki_sandbox.fs import SandboxFS
+from tenki_sandbox.fs import SandboxFS, _parallel_read_ranges
 
 PATH = "/home/tenki/out.bin"
 CHUNKS = [b"hello ", b"world"]
@@ -179,3 +181,26 @@ async def test_async_writes_raise_incomplete_write_on_transport_data_loss():
         await fs.write_bytes(PATH, b"data")
     with pytest.raises(IncompleteWriteError, match="2 of 4"):
         await fs.write_stream(PATH, CHUNKS)
+
+
+@given(st.integers(1, 2**30), st.integers(1, 8))
+def test_parallel_ranges_cover_file_once(size, lanes):
+    ranges = _parallel_read_ranges(size, lanes)
+    assert 1 <= len(ranges) <= lanes
+    next_offset = 0
+    for start, end in ranges:
+        assert next_offset == start < end <= size
+        next_offset = end
+    assert next_offset == size
+
+
+@given(st.text(min_size=1), st.integers(1, 7), st.integers(-1, 10))
+async def test_stream_acknowledgement_counts_bytes(sdk, text, width, delta):
+    data = text.encode()
+    chunks = [data[i : i + width] for i in range(0, len(data), width)]
+    fs = _async_fs(AsyncSkewedRPC(delta)) if sdk.asynchronous else SandboxFS(SkewedRPC(delta), "session-1")
+    if delta:
+        with pytest.raises(IncompleteWriteError):
+            await sdk.call(fs.write_stream, PATH, chunks)
+    else:
+        await sdk.call(fs.write_stream, PATH, chunks)

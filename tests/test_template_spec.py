@@ -1,6 +1,10 @@
+
 import json
 
 import pytest
+from _parity import PARITY_VECTORS
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tenki_sandbox import Image, TemplateSpec, TemplateSpecValidationError
 from tenki_sandbox._pb import template_pb
@@ -435,3 +439,35 @@ def test_file_operation_steps():
         "name": "link it",
         "symlink": {"target": "/opt/app/b", "path": "/usr/local/bin/app"},
     }
+
+
+@pytest.mark.parametrize("case", PARITY_VECTORS["step_names"])
+def test_unicode_step_name_length(case):
+    spec = TemplateSpec().run("true", name="🌍" * case["count"])
+    if case["valid"]:
+        spec.validate()
+    else:
+        with pytest.raises(ValueError, match="name"):
+            spec.validate()
+
+
+@pytest.mark.parametrize("case", PARITY_VECTORS["commands"])
+def test_unicode_command_length(case):
+    command = "🌍" * case["count"]
+    if case["valid"]:
+        TemplateSpec().run(command).validate()
+    else:
+        with pytest.raises(ValueError):
+            TemplateSpec().run(command).validate()
+
+
+@given(st.text())
+def test_authored_command_round_trip(text):
+    base = TemplateSpec()
+    before = base.to_json()
+    spec = base.run("echo " + text)
+    spec.validate()
+    assert TemplateSpec.from_json(spec.to_json()) == spec
+    assert base.to_json() == before
+    with pytest.raises(ValueError, match="command cannot be empty"):
+        base.run("")

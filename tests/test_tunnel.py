@@ -1,13 +1,20 @@
 """Tests for tunnel.py — HostPortTunnel, ResilientHostPortTunnel."""
 from __future__ import annotations
 
+import asyncio
 import queue
 import threading
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 from _fakes import FakeTunnelRPC as FakeRPC
+from _parity import PARITY_VECTORS
+from hypothesis import given
+from hypothesis import strategies as st
 
+from tenki_sandbox import tunnel as sync_tunnel
 from tenki_sandbox._pb import pb
+from tenki_sandbox.aio import tunnel as async_tunnel
 from tenki_sandbox.errors import CapabilityUnavailableError, PrimitiveTimeoutError
 from tenki_sandbox.models import TunnelTermination
 from tenki_sandbox.tunnel import (
@@ -568,3 +575,132 @@ def test_sandbox_expose_host_port_resilient_delegation():
         assert call_kwargs.args[2] == "host:3000"
         assert call_kwargs.kwargs.get("sandbox_port") == 8080
         assert call_kwargs.kwargs.get("initial_backoff") == 0.5
+
+
+@pytest.mark.parametrize("case", PARITY_VECTORS["backoff"])
+def test_backoff_vectors(case):
+    delay = jittered_backoff(0.1, 5.0, case["attempt"])
+    base = case["base"] / 1000
+    assert base * 0.75 <= delay <= base * 1.25
+
+
+@given(st.integers(min_value=7, max_value=100000))
+def test_large_attempts_saturate(attempt):
+    assert 3.75 <= jittered_backoff(0.1, 5.0, attempt) <= 6.25
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("reason, attempts", [("transport_error", [1, 2, 3, 1]), ("engine_draining", [1, 2, 1])])
+async def test_reconnect_backoff_resets_after_success(monkeypatch, is_async, reason, attempts):
+    api = async_tunnel if is_async else sync_tunnel
+    client = async_tunnel.AsyncResilientHostPortTunnel() if is_async else ResilientHostPortTunnel()
+    first = api._FakeTunnel(TunnelTermination(reason=reason))
+    first.terminated.set()
+    client._current = first
+    second = api._FakeTunnel(TunnelTermination(reason="transport_error"))
+    second.terminated.set()
+    second.sandbox_port = 9101
+    second.sandbox_address = "127.0.0.1"
+    backoff = Mock(return_value=0.0)
+    opener = AsyncMock if is_async else Mock
+    monkeypatch.setattr(api, "jittered_backoff", backoff)
+    monkeypatch.setattr(api, "open_host_port_tunnel", opener(side_effect=[OSError(), OSError(), second, RuntimeError()]))
+    if is_async:
+        await client._reconnect_loop(None, "session", "localhost:1234", 0.1, 5.0, {})
+    else:
+        client._reconnect_loop(None, "session", "localhost:1234", 0.1, 5.0, {})
+    assert backoff.call_args_list == [call(0.1, 5.0, i) for i in attempts]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_close_during_reconnect_discards_late_tunnel(monkeypatch, is_async):
+    client = async_tunnel.AsyncResilientHostPortTunnel() if is_async else ResilientHostPortTunnel()
+    mock = AsyncMock if is_async else Mock
+    first = mock(sandbox_address="127.0.0.1", sandbox_port=9100)
+    first._termination = TunnelTermination(reason="engine_draining")
+    client._current = first
+    second = mock(sandbox_address="127.0.0.1", sandbox_port=9101)
+    if is_async:
+        opening = asyncio.Event()
+
+        async def reopen(*args):
+            opening.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                return second
+
+        monkeypatch.setattr(async_tunnel, "open_host_port_tunnel", reopen)
+        client._reconnect_task = asyncio.create_task(
+            client._reconnect_loop(None, "session", "localhost:1234", 0.1, 5.0, {})
+        )
+        await asyncio.wait_for(opening.wait(), timeout=2)
+        await client.close()
+        second.close.assert_awaited_once()
+    else:
+        def reopen(*args):
+            client.close()
+            return second
+
+        monkeypatch.setattr(sync_tunnel, "open_host_port_tunnel", reopen)
+        client._reconnect_loop(None, "session", "localhost:1234", 0.1, 5.0, {})
+        second.close.assert_called_once()
+    assert client.endpoint() == ("127.0.0.1", 9100)
+    assert client.state == "terminated"
+
+
+@pytest.mark.asyncio
+async def test_async_close_aborts_pending_reconnect():
+    opening = asyncio.Event()
+    stream = AsyncMock()
+    stream.__aiter__.side_effect = lambda: stream
+    rpc = Mock()
+    rpc.host_port_tunnel.return_value = stream
+
+    async def wait_for_open():
+        opening.set()
+        await asyncio.Future()
+
+    stream.__anext__.side_effect = wait_for_open
+    client = async_tunnel.AsyncResilientHostPortTunnel()
+    first = AsyncMock(sandbox_address="127.0.0.1", sandbox_port=9100)
+    first._termination = TunnelTermination(reason="engine_draining")
+    client._current = first
+    client._reconnect_task = asyncio.create_task(client._reconnect_loop(rpc, "session", "localhost:1234", 0.1, 5.0, {}))
+    await asyncio.wait_for(opening.wait(), timeout=2)
+    await client.close()
+    assert client._reconnect_task.done()
+    stream.aclose.assert_awaited_once()
+    requests = rpc.host_port_tunnel.call_args.args[0]
+    assert (await requests.__anext__()).HasField("open")
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(requests.__anext__(), timeout=2)
+    assert client.endpoint() == ("127.0.0.1", 9100)
+
+
+@pytest.mark.asyncio
+async def test_async_closed_tunnel_ignores_late_state():
+    client = async_tunnel.AsyncResilientHostPortTunnel()
+    states = []
+    client.on_state_change(states.append)
+    await client.close()
+    client._emit_state("connected")
+    assert states == ["terminated"]
+    assert client.state == "terminated"
+
+
+def test_sync_close_from_listener_keeps_termination_last():
+    client = ResilientHostPortTunnel()
+    states = []
+
+    def close_on_reconnect(state):
+        if state == "reconnecting":
+            client.close()
+
+    client.on_state_change(close_on_reconnect)
+    client.on_state_change(states.append)
+    client._emit_state("reconnecting")
+    assert states == ["reconnecting", "terminated"]
+    assert client.state == "terminated"

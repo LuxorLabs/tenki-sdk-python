@@ -18,10 +18,12 @@ from collections import UserList, UserString, deque
 from pathlib import Path
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tenki_sandbox._pb import pb
 from tenki_sandbox.aio.process import AsyncProcess
-from tenki_sandbox.process import Process
+from tenki_sandbox.process import Process, normalize_argv
 
 
 class CaptureRPC:
@@ -181,3 +183,11 @@ async def test_async_nested_container_inside_varargs_is_rejected():
 
 async def test_async_varargs_argv_is_unchanged():
     assert await async_wire_cmd("sh", "-c", "echo hi") == ["sh", "-c", "echo hi"]
+
+
+@given(st.text(min_size=1), st.lists(st.text(), max_size=12))
+def test_argv_forms_preserve_every_argument(command, args):
+    argv = [command, *args]
+    normalized = normalize_argv((argv,))
+    argv[0] += "!"
+    assert normalized == [command, *args] == normalize_argv((command, *args))

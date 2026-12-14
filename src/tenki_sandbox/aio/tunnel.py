@@ -282,6 +282,9 @@ async def open_host_port_tunnel(
 
     try:
         first = await response_iter.__anext__()
+    except asyncio.CancelledError:
+        await _abort()
+        raise
     except StopAsyncIteration:
         await _abort()
         raise RuntimeError("host_port_tunnel stream closed before open")
@@ -341,9 +344,13 @@ class AsyncResilientHostPortTunnel:
         return self._state
 
     async def close(self) -> None:
+        task = self._reconnect_task
+        was_closed = self._closed
         self._closed = True
-        if self._reconnect_task is not None:
-            self._reconnect_task.cancel()
+        if task is not None and task is not asyncio.current_task():
+            if not was_closed:
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         current = self._current
         if current is not None:
             await current.close()
@@ -359,6 +366,8 @@ class AsyncResilientHostPortTunnel:
         self._state_listeners.append(cb)
 
     def _emit_state(self, new_state: str) -> None:
+        if self._closed and new_state != "terminated":
+            return
         self._state = new_state
         for cb in list(self._state_listeners):
             _invoke_cb(cb, new_state)
@@ -390,7 +399,8 @@ class AsyncResilientHostPortTunnel:
                 self._finish(term)
                 return
 
-            delay = 0.0 if term.reason == "engine_draining" else jittered_backoff(initial_backoff, max_backoff, attempt)
+            attempt = 0 if term.reason == "engine_draining" else attempt + 1
+            delay = 0.0 if attempt == 0 else jittered_backoff(initial_backoff, max_backoff, attempt)
             self._emit_state("reconnecting")
             try:
                 await asyncio.sleep(delay)
@@ -412,16 +422,15 @@ class AsyncResilientHostPortTunnel:
                 self._finish(TunnelTermination(reason="host_error", message=str(err)))
                 return
             except Exception:
-                attempt += 1
                 fake = _FakeTunnel(TunnelTermination(reason="transport_error"))
                 fake.terminated.set()
                 current = fake
                 continue
 
-            self._current = new_tunnel
             if self._closed:
                 await new_tunnel.close()
                 return
+            self._current = new_tunnel
             self.sandbox_port = new_tunnel.sandbox_port
             self.sandbox_address = new_tunnel.sandbox_address
             tunnel_kwargs["sandbox_port"] = new_tunnel.sandbox_port

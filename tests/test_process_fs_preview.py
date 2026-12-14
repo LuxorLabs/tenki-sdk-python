@@ -6,6 +6,9 @@ import grpc
 import pytest
 from _fakes import FakeAsyncDataPlaneRPC as FakeDataPlaneRPC
 from _fakes import FakeProcessRPC as FakeRPC
+from _parity import PARITY_VECTORS
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tenki_sandbox import AsyncClient, Client, CommandFailedError, errors
 from tenki_sandbox._pb import pb
@@ -674,6 +677,29 @@ def test_process_rejects_invalid_output_cap_before_start(cap):
     sandbox = create_test_sandbox(FakeRPC())
     with pytest.raises(errors.InvalidArgumentError):
         sandbox.start("true", max_output_bytes=cap)
+
+
+@pytest.mark.parametrize("case", PARITY_VECTORS["output"])
+async def test_output_cap_vectors(sdk, case):
+    data = case["text"].encode()
+    stream = sdk.stream(max_bytes=case["limit"])
+    await sdk.call(stream.push, data)
+    await sdk.call(stream.close)
+    assert stream.read() == data[: case["kept"]]
+    assert stream._truncated == (case["kept"] < len(data))
+
+
+@given(st.text(), st.integers(1, 7), st.integers(0, 100))
+async def test_stream_and_retained_prefix_across_utf8_splits(sdk, text, width, limit):
+    data = text.encode()
+    stream = sdk.stream(max_bytes=limit)
+    for start in range(0, len(data), width):
+        await sdk.call(stream.push, data[start : start + width])
+    await sdk.call(stream.close)
+    live = [part async for part in stream] if sdk.asynchronous else list(stream)
+    assert b"".join(live).decode() == text
+    assert stream.read() == data[: limit or None]
+    assert stream._truncated == (0 < limit < len(data))
 
 
 async def _sandbox(rpc):

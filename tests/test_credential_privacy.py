@@ -1,7 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import pprint
+
+import pytest
+from _parity import PARITY_VECTORS
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tenki_sandbox import (
     AsyncClient,
@@ -11,7 +17,7 @@ from tenki_sandbox import (
     WorkspaceClient,
 )
 from tenki_sandbox._pb import pb
-from tenki_sandbox._transport import GrpcConfig
+from tenki_sandbox._transport import GrpcConfig, resolve_gateway_url
 from tenki_sandbox.aio.data_plane import AsyncDataPlaneCredentialManager
 from tenki_sandbox.aio.sandbox import AsyncSandbox
 from tenki_sandbox.data_plane import DataPlaneCredentialManager
@@ -85,3 +91,29 @@ def test_async_objects_redact_credentials():
     assert AUTH_TOKEN not in output
     assert CREDENTIAL not in output
     assert "REDACTED" in output
+
+
+@pytest.mark.parametrize("case", PARITY_VECTORS["gateways"])
+def test_gateway_vectors(case):
+    assert resolve_gateway_url(" ", case["url"]) == "wss://" + case["host"]
+
+
+@given(st.from_regex(r"[a-z]{1,20}", fullmatch=True), st.sampled_from(["api.", "app.", ""]))
+def test_gateway_drops_credentials_and_path(label, prefix):
+    url = f"https://user:private@{prefix}{label}.example:8443/x?q=x"
+    assert resolve_gateway_url(" ", url) == f"wss://sandbox-gateway.{label}.example:8443"
+
+
+@given(st.uuids())
+async def test_client_hides_generated_credentials(sdk, token):
+    secret = f"tk_{token}"
+    client = sdk.client(auth_token=secret, base_url="http://127.0.0.1:1")
+    try:
+        assert client.auth_token == secret
+        assert secret not in repr(client.auth_token)
+        assert ("authorization", f"Bearer {secret}") in client._rpc._metadata
+        assert secret not in rendered(client, vars(client))
+        assert secret not in json.dumps(vars(client), default=str)
+        assert secret not in json.dumps(client, default=str)
+    finally:
+        await sdk.call(client.close)

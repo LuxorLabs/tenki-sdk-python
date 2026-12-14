@@ -8,6 +8,9 @@ import pytest
 from _fakes import FakeControlRPC, FakeRPCError, _MockGetVolumeResp
 from _fakes import FakeResourcesErrorsRPC as FakeRPC
 from _fakes import ResourcesErrorsFakeRpcError as FakeRpcError
+from _parity import PARITY_VECTORS
+from hypothesis import given
+from hypothesis import strategies as st
 
 import tenki_sandbox
 from tenki_sandbox import (
@@ -23,6 +26,7 @@ from tenki_sandbox import (
     SnapshotNotDurableError,
     SnapshotNotFoundError,
     SnapshotWaitTimeoutError,
+    UnauthorizedError,
     UnavailableError,
     VolumeAttachment,
     VolumeNotFoundError,
@@ -302,6 +306,10 @@ _PREFIX = "check the repository, ref and access token: "
             "fatal: fetch-pack: invalid index-pack output",
         ),
         (f"git clone failed (exit_code=128); {_PREFIX}something unexpected", False, "something unexpected"),
+    ]
+    + [
+        (f"git clone failed (exit_code=128); {_PREFIX}{case['stderr']}", case["retryable"], case["stderr"])
+        for case in PARITY_VECTORS["git_failures"]
     ],
 )
 def test_git_failure_classification(details, want_retryable, want_stderr):
@@ -450,6 +458,11 @@ def test_volume_delete_raises_after_deadline(monkeypatch):
             "template build already in progress; session terminated",
             "TemplateBuildInProgressError",
         ),
+        (
+            "FAILED_PRECONDITION",
+            "git clone failed (exit_code=128); TLS session terminated Permission denied",
+            "SessionTerminatedError",
+        ),
         ("FAILED_PRECONDITION", "ssh is not enabled for this sandbox", "SSHUnavailableError"),
         ("FAILED_PRECONDITION", "sandbox is not ready", "InvalidStateError"),
         ("UNAVAILABLE", "ssh endpoint unavailable", "SSHUnavailableError"),
@@ -486,6 +499,28 @@ def test_validate_create_resources_rejects_memory_below_floor():
 
     with pytest.raises(InvalidResourceConfigError, match="memory_mb must be between 256 and 524288"):
         tenki_sandbox.validate_create_resources(cpu_cores=1, memory_mb=128, disk_size_gb=None)
+
+
+@pytest.mark.parametrize("case", PARITY_VECTORS["reasons"])
+def test_termination_cause(case):
+    assert session_termination_cause(case["reason"]) == case["cause"]
+
+
+@given(st.text(alphabet="abcdef_", min_size=1), st.text())
+def test_termination_cause_ignores_detail(cause, detail):
+    assert session_termination_cause(f"session_terminated: {cause} :{detail}") == cause
+
+
+@given(
+    st.sampled_from(["TLS", "HTTP 503", "early EOF"]),
+    st.from_regex(r"[0-9a-f]{7,40}", fullmatch=True),
+    st.sampled_from(["Authentication failed", "Permission denied", "Repository not found"]),
+)
+def test_terminal_git_failure_outranks_transient_hint(transient, ref, terminal):
+    message = f"git clone failed (exit_code=128); {transient} {ref} {terminal}"
+    error = map_rpc_error(FakeRpcError("FAILED_PRECONDITION", message))
+    assert isinstance(error, GitOperationFailedError)
+    assert not error.retryable
 
 
 def _async_vol(state=pb.VOLUME_STATE_AVAILABLE) -> pb.Volume:
@@ -846,3 +881,11 @@ async def test_async_snapshot_waits_fail_on_not_found_after_the_grace(monkeypatc
             "snap-missing", timeout=30
         )
     assert 0.2 <= time.monotonic() - started < 5
+
+
+@given(st.sampled_from([("UNAUTHENTICATED", UnauthorizedError), ("PERMISSION_DENIED", PermissionDeniedError)]),
+       st.text(alphabet="abcdef0123456789 "))
+def test_access_status_outranks_git_hints(status, detail):
+    code, expected = status
+    message = f"git clone failed (exit_code=128); HTTP 503 {detail}"
+    assert isinstance(map_rpc_error(FakeRpcError(code, message)), expected)

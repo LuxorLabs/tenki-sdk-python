@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import queue
 import random
 import socket
@@ -39,8 +40,10 @@ def _should_reconnect(reason: str) -> bool:
 
 
 def jittered_backoff(initial: float, max_backoff: float, attempt: int) -> float:
-    base = initial * (2 ** max(0, attempt - 1))
-    base = min(base, max_backoff)
+    try:
+        base = min(math.ldexp(initial, max(0, attempt - 1)), max_backoff)
+    except OverflowError:
+        base = max_backoff
     return base * (0.75 + random.random() * 0.5)
 
 
@@ -352,7 +355,7 @@ class ResilientHostPortTunnel:
         self._cb_fired = False
         self._callbacks: list[Callable] = []
         self._state_listeners: list[Callable] = []
-        self._state_mu = threading.Lock()
+        self._pending_states: list[str] = []
         self._closed = False
         self._current: HostPortTunnel | None = None
 
@@ -370,8 +373,8 @@ class ResilientHostPortTunnel:
             return self._state
 
     def close(self) -> None:
-        self._closed = True
         with self._mu:
+            self._closed = True
             current = self._current
         if current is not None:
             current.close()
@@ -388,19 +391,30 @@ class ResilientHostPortTunnel:
         t.start()
 
     def on_state_change(self, cb: Callable) -> None:
-        with self._state_mu:
+        with self._mu:
             self._state_listeners.append(cb)
 
     def _emit_state(self, new_state: str, term: TunnelTermination | None = None) -> None:
         with self._mu:
+            if self._closed and new_state != "terminated":
+                return
             self._state = new_state
-        with self._state_mu:
-            listeners = list(self._state_listeners)
-        for cb in listeners:
-            try:
-                cb(new_state)
-            except Exception:
-                pass
+            self._pending_states.append(new_state)
+            if len(self._pending_states) > 1:
+                return
+        while True:
+            with self._mu:
+                state = self._pending_states[0]
+                listeners = list(self._state_listeners)
+            for cb in listeners:
+                try:
+                    cb(state)
+                except Exception:
+                    pass
+            with self._mu:
+                self._pending_states.pop(0)
+                if not self._pending_states:
+                    return
 
     def _finish(self, term: TunnelTermination) -> None:
         callbacks = []
@@ -442,7 +456,8 @@ class ResilientHostPortTunnel:
                 self._finish(term)
                 return
 
-            delay = 0.0 if term.reason == "engine_draining" else jittered_backoff(initial_backoff, max_backoff, attempt)
+            attempt = 0 if term.reason == "engine_draining" else attempt + 1
+            delay = 0.0 if attempt == 0 else jittered_backoff(initial_backoff, max_backoff, attempt)
             self._emit_state("reconnecting")
 
             # Interruptible sleep
@@ -471,19 +486,20 @@ class ResilientHostPortTunnel:
                 self._finish(TunnelTermination(reason="host_error", message=str(err)))
                 return
             except Exception:
-                attempt += 1
                 fake = _FakeTunnel(TunnelTermination(reason="transport_error"))
                 fake.terminated.set()
                 current = fake  # type: ignore[assignment]
                 continue
 
             with self._mu:
-                self._current = new_tunnel
-            if self._closed:
+                closed = self._closed
+                if not closed:
+                    self._current = new_tunnel
+                    self.sandbox_port = new_tunnel.sandbox_port
+                    self.sandbox_address = new_tunnel.sandbox_address
+            if closed:
                 new_tunnel.close()
                 return
-            self.sandbox_port = new_tunnel.sandbox_port
-            self.sandbox_address = new_tunnel.sandbox_address
             tunnel_kwargs["sandbox_port"] = new_tunnel.sandbox_port
             self._emit_state("connected")
             attempt = 0

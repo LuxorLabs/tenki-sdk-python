@@ -66,6 +66,9 @@ from .sandbox import AsyncSandbox
 
 
 class AsyncClient:
+    # Keep the credential out of vars(client) while preserving public string access.
+    __slots__ = ("auth_token", "__dict__", "__weakref__")
+
     def __init__(
         self,
         *,

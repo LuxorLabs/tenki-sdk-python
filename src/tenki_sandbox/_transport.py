@@ -39,12 +39,17 @@ def _validate_auth_token(auth_token: str) -> str:
     return token
 
 
+class _AuthToken(str):
+    def __repr__(self) -> str:
+        return "'[REDACTED]'"
+
+
 def resolve_auth_token(auth_token: str | None, api_key: str | None = None) -> str:
     # Strip first so a whitespace-only value counts as absent; auth_token wins over its alias.
     explicit = (auth_token or "").strip()
     alias = (api_key or "").strip()
     token = explicit or alias or read_env(AUTH_TOKEN_ENVS)
-    return _validate_auth_token(token or "")
+    return _AuthToken(_validate_auth_token(token or ""))
 
 
 def resolve_base_url(base_url: str | None) -> str:

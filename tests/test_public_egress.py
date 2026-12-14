@@ -1,4 +1,7 @@
+
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tenki_sandbox._convert import public_egress_acknowledged, session_egress_policy
 from tenki_sandbox.egress_policies import _body
@@ -31,7 +34,9 @@ def test_public_egress_acknowledgement_rejects_old_or_wider_server():
 
 def test_public_egress_cleanup_passes_transport_deadline():
     from types import SimpleNamespace
+
     import pytest
+
     from tenki_sandbox._compatibility import cleanup_unsupported_public_egress
     calls = []
     rpc = SimpleNamespace(_accepts_call_timeout=True, terminate_session=lambda req, **kwargs: calls.append((req.session_id, kwargs)))
@@ -45,6 +50,7 @@ def test_public_egress_cleanup_passes_transport_deadline():
 async def test_public_egress_cleanup_survives_cancellation(fail):
     import asyncio
     from types import SimpleNamespace
+
     from tenki_sandbox._compatibility import cleanup_unsupported_public_egress_async
     entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
     async def terminate(req, *, timeout):
@@ -67,6 +73,7 @@ async def test_public_egress_cleanup_survives_cancellation(fail):
 
 def test_public_egress_policy_compatibility_acknowledgement():
     from types import SimpleNamespace
+
     from tenki_sandbox._internal.proto.tenki.sandbox.v1 import sandbox_pb2 as pb
     from tenki_sandbox.egress_policies import EgressPolicies
     saved = pb.EgressPolicy(name="ports", egress=_body(None, None, False, None, None, {"tcp_ports": [443]}))
@@ -103,3 +110,13 @@ def test_inline_create_policy_omits_empty_legacy_controls():
 
     request = build_create_session_request(allow_domains=[], allow_cidrs=[], allowed_ports=[], http_rules=[])
     assert not request.HasField("egress")
+
+
+_ports = st.lists(st.integers(1, 8), max_size=8)
+_policy = st.fixed_dictionaries({"tcp_ports": _ports, "udp_ports": _ports})
+
+
+@given(_policy, _policy)
+def test_acknowledgement_requires_protocol_wise_subsets(requested, actual):
+    expected = all(set(actual[key]) <= set(requested[key]) for key in requested)
+    assert public_egress_acknowledged(requested, actual) is expected

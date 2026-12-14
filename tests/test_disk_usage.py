@@ -1,4 +1,7 @@
+
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tenki_sandbox import DiskUsage  # re-exported from tenki_sandbox.disk
 
@@ -138,3 +141,11 @@ def test_command_failed_error_without_disk_stats() -> None:
     # Older guest: no disk on the frame, message unchanged.
     result = CommandResult(argv=["false"], exit_code=1)
     assert str(CommandFailedError(result)) == "command failed: exit_code=1 argv='false'"
+
+
+@given(st.integers(0, 2**42), st.integers(1, 2**42), st.integers(0, 2**32))
+def test_reserve_is_excluded_from_usable_capacity(used, available, reserve):
+    disk = DiskUsage(total_bytes=used + available + reserve, free_bytes=available + reserve,
+                     available_bytes=available, min_available_bytes=available)
+    assert disk.used_bytes == used
+    assert disk.used_percent == pytest.approx(100 * used / (used + available))
