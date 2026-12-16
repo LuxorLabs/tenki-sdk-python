@@ -180,6 +180,9 @@ def test_ensure_data_plane_discards_rpc_after_serving_failure():
     class CredentialManager:
         stopped = False
 
+        def current_for(self, _endpoint):
+            return "", True
+
         def stop(self):
             self.stopped = True
 

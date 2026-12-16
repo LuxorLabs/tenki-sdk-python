@@ -256,6 +256,11 @@ class AsyncSandbox:
         if self._data_plane_closed:
             raise RuntimeError("sandbox session handle closed or released")
         if self._data_plane_rpc is not None:
+            if self._credential_bound_elsewhere():
+                # The session moved to another host after its credential was issued.
+                await self._renew_data_plane()
+                if self._credential_bound_elsewhere():
+                    return None
             if verify_serving:
                 await self._verify_serving()
             if self._data_plane_credentials is not None:
@@ -280,6 +285,14 @@ class AsyncSandbox:
         if self._data_plane_credentials is not None:
             self._data_plane_credentials.ensure_scheduled()
         return self._data_plane_rpc
+
+    def _credential_bound_elsewhere(self) -> bool:
+        if self._data_plane_rpc is None or self._data_plane_credentials is None:
+            return False
+        _, bound = self._data_plane_credentials.current_for(
+            getattr(self._data_plane_rpc, "endpoint", "")
+        )
+        return not bound
 
     async def _require_run_as_user(self) -> None:
         await self._require_host_support("_run_as_user_supported", RUN_AS_USER_UNSUPPORTED, "run")

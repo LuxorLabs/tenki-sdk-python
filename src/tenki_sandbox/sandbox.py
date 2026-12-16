@@ -230,6 +230,11 @@ class Sandbox:
                     return None
                 if self._data_plane_rpc is None:
                     self._apply_data_plane_response(endpoint, from_hint=True)
+            elif self._credential_bound_elsewhere():
+                # The session moved to another host after its credential was issued.
+                self._renew_data_plane()
+                if self._credential_bound_elsewhere():
+                    return None
             if verify_serving and not self._data_plane_verified:
                 try:
                     ensure_serving = getattr(
@@ -248,6 +253,14 @@ class Sandbox:
                     raise map_rpc_error(err) from err
                 self._data_plane_verified = True
             return self._data_plane_rpc
+
+    def _credential_bound_elsewhere(self) -> bool:
+        if self._data_plane_rpc is None or self._data_plane_credentials is None:
+            return False
+        _, bound = self._data_plane_credentials.current_for(
+            getattr(self._data_plane_rpc, "endpoint", "")
+        )
+        return not bound
 
     def _require_run_as_user(self) -> None:
         self._require_host_support("_run_as_user_supported", RUN_AS_USER_UNSUPPORTED, "run")

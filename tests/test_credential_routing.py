@@ -297,3 +297,117 @@ def test_missing_client_session_id_does_not_disable_authorization():
             )
     finally:
         credentials.stop()
+
+
+class _CredentialRpc:
+    def __init__(self, route_status=pb.DATA_PLANE_ROUTE_STATUS_VERIFIED) -> None:
+        self.calls = 0
+        self._route_status = route_status
+
+    def _grant(self) -> pb.CreateSessionCredentialResponse:
+        self.calls += 1
+        return pb.CreateSessionCredentialResponse(
+            data_plane_endpoint=NODE_B,
+            credential=_credential("cred-for-node-B"),
+            route_status=self._route_status,
+        )
+
+    def create_session_credential(self, req):
+        return self._grant()
+
+    def terminate_session(self, req):
+        return _TerminateRpc().terminate_session(req)
+
+
+class _AsyncCredentialRpc(_CredentialRpc):
+    async def create_session_credential(self, req):
+        return self._grant()
+
+    async def terminate_session(self, req):
+        return _TerminateRpc().terminate_session(req)
+
+
+@pytest.mark.parametrize(
+    "running_endpoint,want_calls,want_credential",
+    [(NODE_B, 1, "cred-for-node-B"), (NODE_A, 0, "cred-for-node-A")],
+)
+def test_failed_over_sandbox_requests_credential_for_new_endpoint(
+    running_endpoint, want_calls, want_credential
+):
+    rpc = _CredentialRpc()
+    sandbox = _sandbox(rpc)
+    verified = pb.DATA_PLANE_ROUTE_STATUS_VERIFIED
+    sandbox._apply_data_plane_response(NODE_A, _credential("cred-for-node-A"), verified)
+    sandbox._apply_data_plane_response(running_endpoint, None, verified)
+    try:
+        data_plane = sandbox._ensure_data_plane(verify_serving=False)
+
+        assert data_plane.endpoint == running_endpoint
+        assert rpc.calls == want_calls
+        assert sandbox._data_plane_credentials.current_for(running_endpoint) == (
+            want_credential,
+            True,
+        )
+    finally:
+        sandbox.close()
+
+
+@pytest.mark.parametrize(
+    "running_endpoint,want_calls,want_credential",
+    [(NODE_B, 1, "cred-for-node-B"), (NODE_A, 0, "cred-for-node-A")],
+)
+@pytest.mark.asyncio
+async def test_async_failed_over_sandbox_requests_credential_for_new_endpoint(
+    running_endpoint, want_calls, want_credential
+):
+    from tenki_sandbox.aio.sandbox import AsyncSandbox
+
+    rpc = _AsyncCredentialRpc()
+    sandbox = AsyncSandbox(_FakeClient(rpc), _sandbox(None)._info)
+    verified = pb.DATA_PLANE_ROUTE_STATUS_VERIFIED
+    await sandbox._apply_data_plane_response(
+        NODE_A, _credential("cred-for-node-A"), verified
+    )
+    await sandbox._apply_data_plane_response(running_endpoint, None, verified)
+    try:
+        data_plane = await sandbox._ensure_data_plane(verify_serving=False)
+
+        assert data_plane.endpoint == running_endpoint
+        assert rpc.calls == want_calls
+        assert sandbox._data_plane_credentials.current_for(running_endpoint) == (
+            want_credential,
+            True,
+        )
+    finally:
+        await sandbox.close()
+
+
+def test_failed_over_sandbox_without_a_route_falls_back_to_the_control_plane():
+    rpc = _CredentialRpc(route_status=pb.DATA_PLANE_ROUTE_STATUS_FAILED)
+    sandbox = _sandbox(rpc)
+    verified = pb.DATA_PLANE_ROUTE_STATUS_VERIFIED
+    sandbox._apply_data_plane_response(NODE_A, _credential("cred-for-node-A"), verified)
+    sandbox._apply_data_plane_response(NODE_B, None, verified)
+    try:
+        assert sandbox._ensure_data_plane(verify_serving=False) is None
+        assert rpc.calls == 1
+    finally:
+        sandbox.close()
+
+
+@pytest.mark.asyncio
+async def test_async_failed_over_sandbox_without_a_route_falls_back_to_the_control_plane():
+    from tenki_sandbox.aio.sandbox import AsyncSandbox
+
+    rpc = _AsyncCredentialRpc(route_status=pb.DATA_PLANE_ROUTE_STATUS_FAILED)
+    sandbox = AsyncSandbox(_FakeClient(rpc), _sandbox(None)._info)
+    verified = pb.DATA_PLANE_ROUTE_STATUS_VERIFIED
+    await sandbox._apply_data_plane_response(
+        NODE_A, _credential("cred-for-node-A"), verified
+    )
+    await sandbox._apply_data_plane_response(NODE_B, None, verified)
+    try:
+        assert await sandbox._ensure_data_plane(verify_serving=False) is None
+        assert rpc.calls == 1
+    finally:
+        await sandbox.close()
