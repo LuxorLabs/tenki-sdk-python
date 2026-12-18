@@ -554,6 +554,10 @@ class AsyncSandbox:
         return self._info.guest_control_denied
 
     @property
+    def zero_data_retention(self) -> bool:
+        return self._info.zero_data_retention
+
+    @property
     def has_runtime_secrets(self) -> bool:
         return self._info.has_runtime_secrets
 

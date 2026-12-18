@@ -324,6 +324,7 @@ def sandbox_info(proto) -> SandboxInfo:
         if proto.HasField("source_template_id")
         else None,
         guest_control_denied=proto.guest_control_denied,
+        zero_data_retention=proto.zero_data_retention,
         has_runtime_secrets=proto.has_runtime_secrets,
         runtime_state=template_pb.TemplateRuntimeState.Name(proto.runtime_state).removeprefix(
             "TEMPLATE_RUNTIME_STATE_"
