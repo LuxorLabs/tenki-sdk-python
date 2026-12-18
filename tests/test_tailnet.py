@@ -110,7 +110,7 @@ def test_tailnet_allowlist_policy_names_select_the_same_policy(policy):
     req = build_create_session_request(
         tailnet=TailnetAttachment(auth_key=TailnetAuthKey("tskey-auth-secret"), exit_policy=policy)
     )
-    assert req.tailnet.exit_policy == pb.TAILNET_EXIT_POLICY_TENKI_ALLOWLIST
+    assert req.tailnet.exit_policy == pb.TAILNET_EXIT_POLICY_LUXOR_ALLOWLIST
 
 
 def test_tailnet_auth_key_repr_is_redacted():
