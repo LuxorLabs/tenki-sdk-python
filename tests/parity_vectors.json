@@ -146,6 +146,18 @@
   ],
   "gateways": [
     {
+      "url": "https://user:private@api.example:8443/x?q=x",
+      "host": "sandbox-gateway.example:8443"
+    },
+    {
+      "url": "https://user:private@app.example:8443/x?q=x",
+      "host": "sandbox-gateway.example:8443"
+    },
+    {
+      "url": "https://api.app.example:8443/x",
+      "host": "sandbox-gateway.app.example:8443"
+    },
+    {
       "url": "https://api.example.org/v1",
       "host": "sandbox-gateway.example.org"
     },
