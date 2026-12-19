@@ -699,6 +699,19 @@ class Template:
 
 
 @dataclass(frozen=True)
+class TemplateContextArchive:
+    """An uploaded build context, reusable by its SHA-256 until it expires."""
+
+    sha256: str
+    workspace_id: str
+    size_bytes: int
+    created_at: datetime | None = None
+    expires_at: datetime | None = None
+    # False when the workspace already had this archive and no bytes were sent.
+    uploaded: bool = False
+
+
+@dataclass(frozen=True)
 class RegistryTag:
     id: str
     image_id: str

@@ -104,7 +104,7 @@ def test_create_validates_spec_locally():
         templates.create(
             workspace_id="0190a5a0-0000-7000-8000-000000000001",
             name="node-api",
-            spec=TemplateSpec().copy("a", "/b"),  # copy without git context
+            spec=TemplateSpec().copy("../a", "/b"),  # src traverses above the context
         )
 
 

@@ -296,12 +296,11 @@ def test_validate_aggregates_violations():
     with pytest.raises(TemplateSpecValidationError) as err:
         spec.validate()
     violations = err.value.violations
-    assert any("copy steps require a Git context" in v for v in violations)
     assert any("copy.src" in v for v in violations)
     assert any("copy.dest" in v for v in violations)
     assert any("timeoutSeconds" in v for v in violations)
     assert any("packages[0]" in v for v in violations)
-    assert len(violations) >= 5
+    assert len(violations) >= 4
 
 
 def test_validate_rejects_command_argv_ambiguity_from_json():

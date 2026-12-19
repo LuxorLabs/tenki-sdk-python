@@ -137,6 +137,7 @@ from .models import (
     TemplateBuildProgressEvent,
     TemplateBuildProvenance,
     TemplateBuildStepReference,
+    TemplateContextArchive,
     TunnelTermination,
     Volume,
     VolumeAttachment,
@@ -154,6 +155,7 @@ from .models import (
 )
 from .sandbox import Sandbox
 from .ssh import SSHConn
+from .template_context import LocalContext
 from .template_spec import TemplateSpec
 from .secret_files import RuntimeSecretFile, RuntimeSecretReference
 from .warning import SandboxWarning, SandboxWarningCode, SandboxWarningNotification, WarningHandler
@@ -297,6 +299,8 @@ __all__ = [
     "Template",
     "TemplateBuild",
     "TemplateSpec",
+    "LocalContext",
+    "TemplateContextArchive",
     "RuntimeSecretFile",
     "RuntimeSecretReference",
     "TemplateBuildEvent",

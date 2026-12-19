@@ -12,12 +12,14 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any, Callable
 
 from google.protobuf import json_format
 
 from ._pb import template_pb
 from .secret_files import RuntimeSecretFile, valid_secret_files
+from .template_context import LocalContext
 from .errors import TemplateSpecValidationError
 
 SPEC_VERSION = "tenki.template.v1"
@@ -101,6 +103,7 @@ def _valid_user(user: str) -> bool:
     if len(user) > 32 or not _USER_RE.fullmatch(user):
         return False
     return not user[0].isdigit() or int(user) <= 2147483647
+_CONTEXT_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
 
 def _enum(value: str, table: Mapping[str, int], field: str) -> int:
@@ -258,24 +261,31 @@ class TemplateSpec:
     and owns canonical hashing (no local ``hash()``).
     """
 
-    __slots__ = ("_proto",)
+    __slots__ = ("_proto", "_local")
 
     def __init__(self) -> None:
         proto = template_pb.TemplateBuildSpec(spec_version=SPEC_VERSION)
         proto.base.image = _DEFAULT_BASE_IMAGE
         self._proto = proto
+        self._local: LocalContext | None = None
 
     @classmethod
-    def _wrap(cls, proto) -> "TemplateSpec":
+    def _wrap(cls, proto, local: LocalContext | None = None) -> "TemplateSpec":
         spec = cls.__new__(cls)
         spec._proto = proto
+        spec._local = local
         return spec
 
     def _evolve(self, mutate: Callable) -> "TemplateSpec":
         proto = template_pb.TemplateBuildSpec()
         proto.CopyFrom(self._proto)
         mutate(proto)
-        return TemplateSpec._wrap(proto)
+        return TemplateSpec._wrap(proto, self._local)
+
+    def _with_local(self, mutate: Callable, local: LocalContext | None) -> "TemplateSpec":
+        spec = self._evolve(mutate)
+        spec._local = local
+        return spec
 
     # Base selection (exactly one of image / template / snapshot)
 
@@ -383,7 +393,51 @@ class TemplateSpec:
             if ignore:
                 p.context.ignore.extend(ignore)
 
-        return self._evolve(mutate)
+        return self._with_local(mutate, None)
+
+    def with_local_context(self, local: LocalContext) -> "TemplateSpec":
+        """Set the directory for copy steps.
+
+        Create and update skip the upload when there are no explicit paths or copy sources.
+        """
+        if not isinstance(local, LocalContext):
+            raise TypeError("with_local_context expects a LocalContext")
+
+        def mutate(p):
+            if not p.context.source.HasField("upload"):
+                p.ClearField("context")
+
+        return self._with_local(mutate, local)
+
+    def with_uploaded_context(self, sha256: str) -> "TemplateSpec":
+        """Use an archive already uploaded with ``templates.upload_context`` as the build context."""
+        digest = sha256.strip()
+
+        def mutate(p):
+            if not p.context.source.HasField("upload"):
+                p.ClearField("context")
+            p.context.source.upload.sha256 = digest
+
+        return self._with_local(mutate, None)
+
+    def local_context_to_upload(self) -> LocalContext | None:
+        """The local directory ``templates.create`` and ``templates.update`` upload for this spec.
+
+        That is the one set with ``with_local_context``, or the current directory
+        when copy steps have no other context; ``None`` when nothing is uploaded.
+        """
+        sources = tuple(
+            step.copy.src for step in self._proto.steps if step.WhichOneof("operation") == "copy"
+        )
+        if self._local is not None:
+            local = self._local
+        elif not self._proto.HasField("context") and sources:
+            local = LocalContext()
+        else:
+            return None
+        if not local.paths:
+            local = replace(local, paths=sources)
+        return local if local.paths else None
 
     def user(self, user: str) -> "TemplateSpec":
         """Set the default user of sessions from this template.
@@ -447,7 +501,12 @@ class TemplateSpec:
         return self._evolve(mutate)
 
     def copy(self, src: str, dest: str, *, name: str | None = None) -> "TemplateSpec":
-        """Copy from the Git context (relative ``src``) to absolute ``dest``."""
+        """Copy from the build context (relative ``src``) to absolute ``dest``.
+
+        Without ``with_git_context`` or ``with_uploaded_context``, ``src`` is read
+        from the local directory (see ``with_local_context``), which is uploaded
+        when the template is created or updated.
+        """
 
         def mutate(p):
             step = p.steps.add()
@@ -888,10 +947,14 @@ class TemplateSpec:
             raise TemplateSpecValidationError(violations)
 
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, TemplateSpec) and self._proto == other._proto
+        return (
+            isinstance(other, TemplateSpec)
+            and self._proto == other._proto
+            and self._local == other._local
+        )
 
     def __hash__(self) -> int:  # frozen-value semantics for use in sets/dicts
-        return hash(self._proto.SerializeToString(deterministic=True))
+        return hash((self._proto.SerializeToString(deterministic=True), self._local))
 
     def __repr__(self) -> str:
         return f"TemplateSpec({json.dumps(self.to_dict(), sort_keys=True)})"
@@ -998,14 +1061,21 @@ def _validate_spec(p) -> list[str]:
 
     if p.HasField("context"):
         ctx = p.context
-        if not ctx.HasField("source") or ctx.source.WhichOneof("source") is None:
-            out.append("context.source: a Git context source is required")
-        else:
+        source = ctx.source.WhichOneof("source") if ctx.HasField("source") else None
+        if source == "git":
             git = ctx.source.git
             if not git.repo or len(git.repo) > 4096:
                 out.append("context.source.git.repo: must be 1-4096 characters")
             if not git.ref or len(git.ref) > 1024:
                 out.append("context.source.git.ref: must be 1-1024 characters")
+        elif source == "upload":
+            if not _CONTEXT_SHA256_RE.fullmatch(ctx.source.upload.sha256):
+                out.append(
+                    "context.source.upload.sha256: uploaded context SHA-256 must be"
+                    " 64 lowercase hex characters"
+                )
+        else:
+            out.append("context.source: a Git or uploaded context source is required")
         checkout = ctx.checkout
         _check_path(out, checkout.dest, "context.checkout.dest", required=False)
         if checkout.HasField("name"):
@@ -1024,10 +1094,6 @@ def _validate_spec(p) -> list[str]:
 
     if len(p.steps) > 256:
         out.append("steps: at most 256 steps")
-    if any(step.WhichOneof("operation") == "copy" for step in p.steps) and not p.HasField(
-        "context"
-    ):
-        out.append("steps: copy steps require a Git context")
     for i, step in enumerate(p.steps):
         field = f"steps[{i}]"
         if step.HasField("name") and not 1 <= len(step.name) <= 128:

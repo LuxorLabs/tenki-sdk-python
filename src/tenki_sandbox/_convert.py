@@ -43,6 +43,7 @@ from .models import (
     TemplateBuildProgressEvent,
     TemplateBuildProvenance,
     TemplateBuildStepReference,
+    TemplateContextArchive,
     TemplateResources,
     TailnetState,
     TailnetStatus,
@@ -813,6 +814,17 @@ def template(proto) -> Template:
         if proto.HasField("builder_spec")
         else None,
         spec_hash=proto.spec_hash if proto.HasField("spec_hash") else None,
+    )
+
+
+def template_context_archive(proto, *, uploaded: bool) -> TemplateContextArchive:
+    return TemplateContextArchive(
+        sha256=proto.sha256,
+        workspace_id=proto.workspace_id,
+        size_bytes=proto.size_bytes,
+        created_at=datetime_from_proto(proto.created_at) if proto.HasField("created_at") else None,
+        expires_at=datetime_from_proto(proto.expires_at) if proto.HasField("expires_at") else None,
+        uploaded=uploaded,
     )
 
 def public_egress_acknowledged(requested, actual):

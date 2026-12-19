@@ -498,6 +498,26 @@ class SandboxServiceStub(object):
                 request_serializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.DeleteTemplateBuildRequest.SerializeToString,
                 response_deserializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.DeleteTemplateBuildResponse.FromString,
                 _registered_method=True)
+        self.GetTemplateContext = channel.unary_unary(
+                '/tenki.sandbox.v1.SandboxService/GetTemplateContext',
+                request_serializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.GetTemplateContextRequest.SerializeToString,
+                response_deserializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.GetTemplateContextResponse.FromString,
+                _registered_method=True)
+        self.BeginTemplateContextUpload = channel.unary_unary(
+                '/tenki.sandbox.v1.SandboxService/BeginTemplateContextUpload',
+                request_serializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.BeginTemplateContextUploadRequest.SerializeToString,
+                response_deserializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.BeginTemplateContextUploadResponse.FromString,
+                _registered_method=True)
+        self.UploadTemplateContextPart = channel.unary_unary(
+                '/tenki.sandbox.v1.SandboxService/UploadTemplateContextPart',
+                request_serializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.UploadTemplateContextPartRequest.SerializeToString,
+                response_deserializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.UploadTemplateContextPartResponse.FromString,
+                _registered_method=True)
+        self.CompleteTemplateContextUpload = channel.unary_unary(
+                '/tenki.sandbox.v1.SandboxService/CompleteTemplateContextUpload',
+                request_serializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.CompleteTemplateContextUploadRequest.SerializeToString,
+                response_deserializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.CompleteTemplateContextUploadResponse.FromString,
+                _registered_method=True)
         self.PublishRegistryImage = channel.unary_unary(
                 '/tenki.sandbox.v1.SandboxService/PublishRegistryImage',
                 request_serializer=tenki_dot_sandbox_dot_v1_dot_registry__pb2.PublishRegistryImageRequest.SerializeToString,
@@ -1190,6 +1210,32 @@ class SandboxServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def GetTemplateContext(self, request, context):
+        """Uploaded build contexts for template copy steps: check whether the workspace already has an archive, else
+        begin an upload, send its parts and complete it. Completing verifies the SHA-256 and the archive's entries.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def BeginTemplateContextUpload(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def UploadTemplateContextPart(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CompleteTemplateContextUpload(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def PublishRegistryImage(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -1790,6 +1836,26 @@ def add_SandboxServiceServicer_to_server(servicer, server):
                     servicer.DeleteTemplateBuild,
                     request_deserializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.DeleteTemplateBuildRequest.FromString,
                     response_serializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.DeleteTemplateBuildResponse.SerializeToString,
+            ),
+            'GetTemplateContext': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetTemplateContext,
+                    request_deserializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.GetTemplateContextRequest.FromString,
+                    response_serializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.GetTemplateContextResponse.SerializeToString,
+            ),
+            'BeginTemplateContextUpload': grpc.unary_unary_rpc_method_handler(
+                    servicer.BeginTemplateContextUpload,
+                    request_deserializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.BeginTemplateContextUploadRequest.FromString,
+                    response_serializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.BeginTemplateContextUploadResponse.SerializeToString,
+            ),
+            'UploadTemplateContextPart': grpc.unary_unary_rpc_method_handler(
+                    servicer.UploadTemplateContextPart,
+                    request_deserializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.UploadTemplateContextPartRequest.FromString,
+                    response_serializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.UploadTemplateContextPartResponse.SerializeToString,
+            ),
+            'CompleteTemplateContextUpload': grpc.unary_unary_rpc_method_handler(
+                    servicer.CompleteTemplateContextUpload,
+                    request_deserializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.CompleteTemplateContextUploadRequest.FromString,
+                    response_serializer=tenki_dot_sandbox_dot_v1_dot_template__pb2.CompleteTemplateContextUploadResponse.SerializeToString,
             ),
             'PublishRegistryImage': grpc.unary_unary_rpc_method_handler(
                     servicer.PublishRegistryImage,
@@ -4461,6 +4527,114 @@ class SandboxService(object):
             '/tenki.sandbox.v1.SandboxService/DeleteTemplateBuild',
             tenki_dot_sandbox_dot_v1_dot_template__pb2.DeleteTemplateBuildRequest.SerializeToString,
             tenki_dot_sandbox_dot_v1_dot_template__pb2.DeleteTemplateBuildResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetTemplateContext(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.sandbox.v1.SandboxService/GetTemplateContext',
+            tenki_dot_sandbox_dot_v1_dot_template__pb2.GetTemplateContextRequest.SerializeToString,
+            tenki_dot_sandbox_dot_v1_dot_template__pb2.GetTemplateContextResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def BeginTemplateContextUpload(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.sandbox.v1.SandboxService/BeginTemplateContextUpload',
+            tenki_dot_sandbox_dot_v1_dot_template__pb2.BeginTemplateContextUploadRequest.SerializeToString,
+            tenki_dot_sandbox_dot_v1_dot_template__pb2.BeginTemplateContextUploadResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def UploadTemplateContextPart(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.sandbox.v1.SandboxService/UploadTemplateContextPart',
+            tenki_dot_sandbox_dot_v1_dot_template__pb2.UploadTemplateContextPartRequest.SerializeToString,
+            tenki_dot_sandbox_dot_v1_dot_template__pb2.UploadTemplateContextPartResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CompleteTemplateContextUpload(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.sandbox.v1.SandboxService/CompleteTemplateContextUpload',
+            tenki_dot_sandbox_dot_v1_dot_template__pb2.CompleteTemplateContextUploadRequest.SerializeToString,
+            tenki_dot_sandbox_dot_v1_dot_template__pb2.CompleteTemplateContextUploadResponse.FromString,
             options,
             channel_credentials,
             insecure,

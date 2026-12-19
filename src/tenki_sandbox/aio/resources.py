@@ -2,12 +2,21 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import tempfile
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import datetime
 
-from .._convert import snapshot, snapshot_download_url, template, template_build, volume
+from .._convert import (
+    snapshot,
+    snapshot_download_url,
+    template,
+    template_build,
+    template_context_archive,
+    volume,
+)
+from .. import template_context as _context
 from .. import _storage
 from .. import constants
 from .._pb import pb, template_pb
@@ -38,6 +47,7 @@ from ..models import (
     StorageConnectionList,
     StorageConnectionTest,
     StorageDefaults,
+    TemplateContextArchive,
 )
 from ..resources import (  # shared request builders/id helpers; one canonical copy
     build_create_template_request,
@@ -45,6 +55,7 @@ from ..resources import (  # shared request builders/id helpers; one canonical c
     build_update_template_request,
     template_id_of,
 )
+from ..template_context import LocalContext
 from ..template_spec import TemplateSpec
 from ..warning import WarningHandler, emit_warnings, template_warnings_from_proto
 
@@ -506,6 +517,9 @@ class AsyncTemplates:
         )
         if workspace_id and workspace_id.strip():
             req.workspace_id = workspace_id.strip()
+        if spec is not None and (local := spec.local_context_to_upload()) is not None:
+            archive = await self._upload_context(local, req.workspace_id)
+            req.builder_spec.CopyFrom(spec.with_uploaded_context(archive.sha256).to_proto())
         try:
             resp = await self._rpc.create_template(req)
         except Exception as err:
@@ -518,6 +532,7 @@ class AsyncTemplates:
         self,
         template_ref: Template | str,
         *,
+        workspace_id: str | None = None,
         name: str | None = None,
         tags: list[str] | None = None,
         spec: TemplateSpec | None = None,
@@ -532,10 +547,12 @@ class AsyncTemplates:
         """Update a template.
 
         ``memory_mb`` is in MiB; ``disk_size_gb`` must be 0 or 5-100 GiB, where 0
-        leaves the template without a disk default.
+        leaves the template without a disk default. Updates ignore ``workspace_id``
+        and upload local build contexts to the template's workspace.
         """
+        template_id = template_id_of(template_ref)
         req = build_update_template_request(
-            template_id=template_id_of(template_ref),
+            template_id=template_id,
             name=name,
             tags=tags,
             spec=spec,
@@ -547,6 +564,10 @@ class AsyncTemplates:
             memory_mb=memory_mb,
             disk_size_gb=disk_size_gb,
         )
+        if spec is not None and (local := spec.local_context_to_upload()) is not None:
+            target = (await self.get(template_id)).workspace_id
+            archive = await self._upload_context(local, target)
+            req.builder_spec.CopyFrom(spec.with_uploaded_context(archive.sha256).to_proto())
         try:
             resp = await self._rpc.update_template(req)
         except Exception as err:
@@ -554,6 +575,45 @@ class AsyncTemplates:
         warnings = template_warnings_from_proto(resp.warnings)
         emit_warnings(warnings, self._warning_handler, stacklevel=4)
         return replace(template(resp.template), warnings=warnings)
+
+    async def upload_context(
+        self, local: LocalContext, *, workspace_id: str | None = None
+    ) -> TemplateContextArchive:
+        """Archive a local directory and upload it as a build context.
+
+        Skips the upload when the workspace already has an identical archive.
+        Empty ``local.paths`` uploads the whole directory.
+        """
+        if not local.paths:
+            local = replace(local, paths=(".",))
+        return await self._upload_context(local, (workspace_id or "").strip())
+
+    async def _upload_context(self, local: LocalContext, workspace_id: str) -> TemplateContextArchive:
+        with tempfile.TemporaryFile(prefix="luxor-build-context-", suffix=".tar.gz") as file:
+            sha256, size = await asyncio.to_thread(_context.write_context_archive, file, local)
+            try:
+                got = await self._rpc.get_template_context(_context.get_context_request(workspace_id, sha256))
+                return template_context_archive(got.context, uploaded=False)
+            except Exception as err:
+                if not _context.is_not_found(err):
+                    raise map_rpc_error(err) from err
+            begun = await _call(
+                self._rpc.begin_template_context_upload,
+                _context.begin_upload_request(workspace_id, sha256, size),
+            )
+            if not begun.upload_id:
+                return template_context_archive(begun.context, uploaded=False)
+            for part in range(1, begun.part_count + 1):
+                data = await asyncio.to_thread(_context.read_part, file, part, begun.part_size_bytes)
+                await _call(
+                    self._rpc.upload_template_context_part,
+                    _context.upload_part_request(workspace_id, sha256, begun.upload_id, part, data),
+                )
+            done = await _call(
+                self._rpc.complete_template_context_upload,
+                _context.complete_upload_request(workspace_id, sha256, begun.upload_id),
+            )
+        return template_context_archive(done.context, uploaded=True)
 
     async def get(self, template_ref: Template | str) -> Template:
         req = template_pb.GetTemplateRequest(template_id=template_id_of(template_ref))
@@ -699,3 +759,10 @@ class AsyncTemplates:
             return template((await self._rpc.delete_template(req)).template)
         except Exception as err:
             raise map_rpc_error(err) from err
+
+
+async def _call(method, req):
+    try:
+        return await method(req)
+    except Exception as err:
+        raise map_rpc_error(err) from err
