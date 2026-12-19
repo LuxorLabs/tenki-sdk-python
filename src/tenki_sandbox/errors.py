@@ -288,8 +288,30 @@ def template_build_failed_error(build) -> TemplateBuildFailedError:
     return TemplateBuildFailedError(message, build)
 
 
+class ContainerImageWaitTimeoutError(SandboxError, TimeoutError):
+    """The local image preparation deadline expired. The build may still finish."""
+
+
+class ContainerImageNotReadyError(SandboxError):
+    """The container image is still being prepared; ``build_id`` is the template build to follow before retrying the create."""
+
+    retryable = True
+
+    def __init__(self, message: str, build_id: str) -> None:
+        super().__init__(message)
+        self.build_id = build_id
+
+
+# Same pattern as IMAGE_NOT_READY in errors.ts and imageNotReadyRe in errors.go.
+_IMAGE_NOT_READY = re.compile(r"^IMAGE_NOT_READY: .*template build ([0-9a-f-]{36})")
+
+
 class TemplateBuildInProgressError(SandboxError):
     pass
+
+
+class _TemplateBuildWaitTimeout(TimeoutError):
+    """Distinguishes local wait expiry from a timeout raised by an event handler."""
 
 
 class TemplateBuildWaitCancelledError(SandboxError):
@@ -679,6 +701,9 @@ def map_rpc_error(err: Exception) -> SandboxError:
     if legacy_guest:
         return CapabilityUnavailableError(details, primitive=legacy_guest.group(1))
     if code_name == "FAILED_PRECONDITION":
+        not_ready = _IMAGE_NOT_READY.match(details)
+        if not_ready:
+            return ContainerImageNotReadyError(details, not_ready.group(1))
         image_code = _CONTAINER_IMAGE_CODE.match(details)
         if image_code and image_code.group(1) in _CONTAINER_IMAGE_ERRORS:
             return _CONTAINER_IMAGE_ERRORS[image_code.group(1)](details, image_code.group(1))

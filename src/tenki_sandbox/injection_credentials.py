@@ -6,7 +6,15 @@ from typing import Sequence
 import grpc
 
 from ._internal.proto.tenki.sandbox.v1 import session_injection_credentials_pb2 as credentials_pb
-from .errors import CapabilityUnavailableError, FileTooLargeError, GitOperationFailedError, TemplateRuntimeFailedError, map_rpc_error
+from .errors import (
+    CapabilityUnavailableError,
+    ContainerImageError,
+    ContainerImageNotReadyError,
+    FileTooLargeError,
+    GitOperationFailedError,
+    TemplateRuntimeFailedError,
+    map_rpc_error,
+)
 from .models import SandboxInfo, SessionEgressPolicy
 
 
@@ -95,6 +103,10 @@ def safe_injection_error(error: Exception):
             egress=SessionEgressPolicy(public_egress=sandbox.egress.public_egress),
         ) if sandbox is not None else None
         safe = TemplateRuntimeFailedError("template runtime failed", identity)
+    elif isinstance(mapped, ContainerImageNotReadyError):
+        safe = ContainerImageNotReadyError(message, mapped.build_id)
+    elif isinstance(mapped, ContainerImageError):
+        return type(mapped)(message, mapped.code)
     elif isinstance(mapped, FileTooLargeError):
         safe = FileTooLargeError(message, operation=mapped.operation, size_bytes=mapped.size_bytes, max_bytes=mapped.max_bytes)
     elif isinstance(mapped, GitOperationFailedError):

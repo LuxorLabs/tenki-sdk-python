@@ -463,7 +463,7 @@ def test_create_rejects_multiple_restore_sources():
 
     with pytest.raises(
         ValueError,
-        match="only one of image, snapshot_id, or from_template_spec may be set",
+        match="only one of image, container_image, snapshot_id, or from_template_spec may be set",
     ):
         client.create(
             workspace_id="ws-1",

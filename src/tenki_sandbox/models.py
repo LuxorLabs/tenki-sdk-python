@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Literal, Mapping, Sequence, TypedDict
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Sequence, TypedDict
 
 from .disk import DiskUsage
 from .errors import CommandFailedError
@@ -310,6 +310,25 @@ class TailnetAttachment:
     profile_revision: int = 0
     exposed_ports: tuple[TailnetPort, ...] = ()
     accept_dns: bool | None = None
+
+
+@dataclass(frozen=True)
+class CreateContainerImage:
+    """A container image to create a sandbox from, such as ``python:3.12-slim``.
+
+    The first create for an image and size waits while Luxor prepares it, even
+    with ``wait=False``; later creates restore it in seconds. ``credential`` is
+    the registry credential (or its ID) to pull a private image with; omitted
+    uses the workspace's credential for the image's registry, if any.
+    ``fail_if_not_ready`` raises ``ContainerImageNotReadyError`` instead of
+    waiting; the create still starts preparing the image. ``on_build_event``
+    receives the preparation build's events while the create waits.
+    """
+
+    ref: str
+    credential: Any = None
+    fail_if_not_ready: bool = False
+    on_build_event: Callable[[TemplateBuildEvent], Any] | None = None
 
 
 @dataclass(frozen=True)

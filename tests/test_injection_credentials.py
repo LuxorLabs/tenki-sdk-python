@@ -824,3 +824,28 @@ def test_sanitized_capability_and_git_diagnostics():
     assert safe.stderr == ""
     assert safe.exit_code == 128
     assert CANARY.decode() not in str(safe) + repr(vars(safe))
+
+
+def test_sanitized_image_errors_retain_build_identity_and_redact_messages():
+    from tenki_sandbox.errors import ContainerImageNotReadyError, ContainerImageUnsupportedError
+    from tenki_sandbox.injection_credentials import safe_injection_error
+
+    build_id = "12345678-1234-1234-1234-123456789abc"
+    error = RPCError(grpc.StatusCode.FAILED_PRECONDITION)
+    error.details = lambda: f"IMAGE_NOT_READY: waiting on template build {build_id} {CANARY.decode()}"
+    safe = safe_injection_error(error)
+    assert isinstance(safe, ContainerImageNotReadyError)
+    assert safe.build_id == build_id
+    assert safe.retryable
+    assert safe.code == grpc.StatusCode.FAILED_PRECONDITION
+    assert CANARY.decode() not in str(safe) + repr(vars(safe))
+    safe = safe_injection_error(ContainerImageUnsupportedError(CANARY.decode(), "IMAGE_NO_SHELL"))
+    assert isinstance(safe, ContainerImageUnsupportedError)
+    assert safe.code == "IMAGE_NO_SHELL"
+    assert CANARY.decode() not in str(safe) + repr(vars(safe))
+
+    error.details = lambda: "IMAGE_NO_SHELL: " + CANARY.decode()
+    safe = safe_injection_error(error)
+    assert isinstance(safe, ContainerImageUnsupportedError)
+    assert safe.code == "IMAGE_NO_SHELL"
+    assert CANARY.decode() not in str(safe) + repr(vars(safe))

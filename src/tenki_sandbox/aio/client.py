@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import itertools
+import time
 from typing import Sequence
 
 from ..github_token import github_injection_credentials, github_injection_env
@@ -20,6 +22,8 @@ from .._transport import (
     resolve_gateway_url,
 )
 from ..client import (
+    _container_image_build_to_await,
+    _container_image_wait_timeout,
     _create_wait_timeout,
     _normalize_tags,
     build_create_session_request,
@@ -27,7 +31,13 @@ from ..client import (
 )
 from ..constants import GATEWAY_URL_ENVS
 from .data_plane import warm_data_plane_endpoints
-from ..errors import TemplateRuntimeFailedError, WaitReadyFailedError, map_rpc_error
+from ..errors import (
+    ContainerImageWaitTimeoutError,
+    TemplateRuntimeFailedError,
+    WaitReadyFailedError,
+    _TemplateBuildWaitTimeout,
+    map_rpc_error,
+)
 from ..injection_credentials import (
     InjectionCredentialInput,
     InjectionCredentialMetadata,
@@ -40,6 +50,7 @@ from ..models import (
     CIRunnerSizes,
     EgressHttpRule,
     Identity,
+    CreateContainerImage,
     Image,
     SessionCost,
     SessionCostBatch,
@@ -153,6 +164,7 @@ class AsyncClient:
         ssh_authorized_keys: list[str] | None = None,
         snapshot_id: str | None = None,
         image: str | Image | None = None,
+        container_image: str | CreateContainerImage | None = None,
         from_template_spec: str | Template | None = None,
         setup_env: dict[str, str] | None = None,
         setup_secrets: dict[str, str] | None = None,
@@ -196,6 +208,12 @@ class AsyncClient:
         443 that matches none of the rules. ``egress_policies`` pins named
         workspace egress policies that the server merges with these options.
 
+        ``container_image`` creates from a container image such as
+        ``python:3.12-slim`` (a ``str`` or ``CreateContainerImage``). The first
+        create for an image and size waits while Luxor prepares it, even with
+        ``wait=False``; later creates restore it in seconds. A positive
+        timeout also bounds image preparation across retries.
+
         ``idle_timeout_minutes`` is deprecated and ignored: sandboxes do not
         auto-pause on idle.
 
@@ -230,6 +248,7 @@ class AsyncClient:
             ssh_authorized_keys=ssh_authorized_keys,
             snapshot_id=snapshot_id,
             image=image,
+            container_image=container_image,
             from_template_spec=from_template_spec,
             setup_env=setup_env,
             setup_secrets=setup_secrets,
@@ -282,6 +301,7 @@ class AsyncClient:
         ssh_authorized_keys: list[str] | None = None,
         snapshot_id: str | None = None,
         image: str | Image | None = None,
+        container_image: str | CreateContainerImage | None = None,
         from_template_spec: str | Template | None = None,
         setup_env: dict[str, str] | None = None,
         setup_secrets: dict[str, str] | None = None,
@@ -332,6 +352,7 @@ class AsyncClient:
             ssh_authorized_keys=ssh_authorized_keys,
             snapshot_id=snapshot_id,
             image=image,
+            container_image=container_image,
             from_template_spec=from_template_spec,
             setup_env=setup_env,
             setup_secrets=setup_secrets,
@@ -383,6 +404,7 @@ class AsyncClient:
         ssh_authorized_keys: list[str] | None = None,
         snapshot_id: str | None = None,
         image: str | Image | None = None,
+        container_image: str | CreateContainerImage | None = None,
         from_template_spec: str | Template | None = None,
         setup_env: dict[str, str] | None = None,
         setup_secrets: dict[str, str] | None = None,
@@ -428,6 +450,7 @@ class AsyncClient:
             ssh_authorized_keys=ssh_authorized_keys,
             snapshot_id=snapshot_id,
             image=image,
+            container_image=container_image,
             from_template_spec=from_template_spec,
             setup_env=setup_env,
             setup_secrets=setup_secrets,
@@ -461,36 +484,50 @@ class AsyncClient:
         credential_request = None if credentials is None else pb.CreateSessionWithInjectionCredentialsRequest(
             session=req, credentials=[injection_input(item) for item in credentials],
         )
-        try:
-            credential_metadata = []
-            if credentials is None:
-                if public_egress is not None:
-                    resp = (await self._rpc.create_session_with_public_egress(pb.CreateSessionWithPublicEgressRequest(request=req))).response
+        image_deadline = time.monotonic() + timeout if container_image and timeout is not None and timeout > 0 else None
+        for attempt in itertools.count(1):
+            try:
+                credential_metadata = []
+                if credentials is None:
+                    if public_egress is not None:
+                        resp = (await self._rpc.create_session_with_public_egress(pb.CreateSessionWithPublicEgressRequest(request=req))).response
+                    else:
+                        resp = await self._rpc.create_session(req)
                 else:
-                    resp = await self._rpc.create_session(req)
-            else:
-                result = await self._rpc.create_session_with_injection_credentials(
-                    credential_request
-                )
-                resp = result.created
-                credential_metadata = [injection_metadata(item) for item in result.credentials]
-        except Exception as err:
-            mapped = map_rpc_error(err) if credentials is None else safe_injection_error(err)
-            if isinstance(mapped, TemplateRuntimeFailedError) and mapped.sandbox is not None:
-                if credentials is not None:
-                    mapped.credentials = credential_metadata
-                session = mapped.sandbox
-                if session.id and not public_egress_acknowledged(public_egress, session.egress.public_egress):
+                    result = await self._rpc.create_session_with_injection_credentials(
+                        credential_request
+                    )
+                    resp = result.created
+                    credential_metadata = [injection_metadata(item) for item in result.credentials]
+                break
+            except Exception as err:
+                pending_build_id = _container_image_build_to_await(container_image, attempt, err)
+                if pending_build_id:
                     try:
-                        await cleanup_unsupported_public_egress_async(self._rpc, session.id)
-                    except Exception as cleanup_error:
-                        if credentials is not None:
-                            cleanup_error.credentials = credential_metadata
-                            raise cleanup_error from mapped
-                        raise
-            if credentials is not None:
-                raise mapped from None
-            raise mapped from err
+                        await self.templates.wait_build(
+                            pending_build_id,
+                            timeout=_container_image_wait_timeout(image_deadline),
+                            on_event=container_image.on_build_event if isinstance(container_image, CreateContainerImage) else None,
+                        )
+                    except _TemplateBuildWaitTimeout:
+                        raise ContainerImageWaitTimeoutError("Image preparation timed out") from None
+                    continue
+                mapped = map_rpc_error(err) if credentials is None else safe_injection_error(err)
+                if isinstance(mapped, TemplateRuntimeFailedError) and mapped.sandbox is not None:
+                    if credentials is not None:
+                        mapped.credentials = credential_metadata
+                    session = mapped.sandbox
+                    if session.id and not public_egress_acknowledged(public_egress, session.egress.public_egress):
+                        try:
+                            await cleanup_unsupported_public_egress_async(self._rpc, session.id)
+                        except Exception as cleanup_error:
+                            if credentials is not None:
+                                cleanup_error.credentials = credential_metadata
+                                raise cleanup_error from mapped
+                            raise
+                if credentials is not None:
+                    raise mapped from None
+                raise mapped from err
 
         if any(
             (port.port, port.protocol) not in {(accepted.port, accepted.protocol) for accepted in resp.session.tailnet_status.exposed_ports}

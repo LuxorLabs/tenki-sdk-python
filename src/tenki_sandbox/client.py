@@ -4,6 +4,8 @@ from .github_token import github_injection_credentials, github_injection_env
 from ._compatibility import cleanup_unsupported_public_egress
 from ._compatibility import cleanup_unacknowledged_session
 
+import itertools
+import time
 import warnings
 from typing import Sequence
 
@@ -33,7 +35,14 @@ from ._transport import (
 )
 from .constants import GATEWAY_URL_ENVS
 from .data_plane import warm_data_plane_endpoints
-from .errors import TemplateRuntimeFailedError, WaitReadyFailedError, map_rpc_error
+from .errors import (
+    ContainerImageNotReadyError,
+    ContainerImageWaitTimeoutError,
+    _TemplateBuildWaitTimeout,
+    TemplateRuntimeFailedError,
+    WaitReadyFailedError,
+    map_rpc_error,
+)
 from .injection_credentials import (
     InjectionCredentialInput,
     InjectionCredentialMetadata,
@@ -46,6 +55,7 @@ from .models import (
     CIRunnerSizes,
     EgressHttpRule,
     Identity,
+    CreateContainerImage,
     Image,
     SessionCost,
     SessionCostBatch,
@@ -64,7 +74,7 @@ from . import _storage
 from .resources import Snapshots, StorageConnections, Templates, Volumes
 from .sandbox import Sandbox
 from .secret_files import RuntimeSecretFile, valid_secret_files
-from .template_spec import TemplateSpec
+from .template_spec import TemplateSpec, _resource_id
 from .warning import (
     WarningHandler,
     default_warning_handler,
@@ -157,6 +167,7 @@ class Client:
         ssh_authorized_keys: list[str] | None = None,
         snapshot_id: str | None = None,
         image: str | Image | None = None,
+        container_image: str | CreateContainerImage | None = None,
         from_template_spec: str | Template | None = None,
         setup_env: dict[str, str] | None = None,
         setup_secrets: dict[str, str] | None = None,
@@ -200,6 +211,12 @@ class Client:
         443 that matches none of the rules. ``egress_policies`` pins named
         workspace egress policies that the server merges with these options.
 
+        ``container_image`` creates from a container image such as
+        ``python:3.12-slim`` (a ``str`` or ``CreateContainerImage``). The first
+        create for an image and size waits while Luxor prepares it, even with
+        ``wait=False``; later creates restore it in seconds. A positive
+        timeout also bounds image preparation across retries.
+
         ``idle_timeout_minutes`` is deprecated and ignored: sandboxes do not
         auto-pause on idle.
 
@@ -234,6 +251,7 @@ class Client:
             ssh_authorized_keys=ssh_authorized_keys,
             snapshot_id=snapshot_id,
             image=image,
+            container_image=container_image,
             from_template_spec=from_template_spec,
             setup_env=setup_env,
             setup_secrets=setup_secrets,
@@ -286,6 +304,7 @@ class Client:
         ssh_authorized_keys: list[str] | None = None,
         snapshot_id: str | None = None,
         image: str | Image | None = None,
+        container_image: str | CreateContainerImage | None = None,
         from_template_spec: str | Template | None = None,
         setup_env: dict[str, str] | None = None,
         setup_secrets: dict[str, str] | None = None,
@@ -336,6 +355,7 @@ class Client:
             ssh_authorized_keys=ssh_authorized_keys,
             snapshot_id=snapshot_id,
             image=image,
+            container_image=container_image,
             from_template_spec=from_template_spec,
             setup_env=setup_env,
             setup_secrets=setup_secrets,
@@ -387,6 +407,7 @@ class Client:
         ssh_authorized_keys: list[str] | None = None,
         snapshot_id: str | None = None,
         image: str | Image | None = None,
+        container_image: str | CreateContainerImage | None = None,
         from_template_spec: str | Template | None = None,
         setup_env: dict[str, str] | None = None,
         setup_secrets: dict[str, str] | None = None,
@@ -432,6 +453,7 @@ class Client:
             ssh_authorized_keys=ssh_authorized_keys,
             snapshot_id=snapshot_id,
             image=image,
+            container_image=container_image,
             from_template_spec=from_template_spec,
             setup_env=setup_env,
             setup_secrets=setup_secrets,
@@ -465,36 +487,50 @@ class Client:
         credential_request = None if credentials is None else pb.CreateSessionWithInjectionCredentialsRequest(
             session=req, credentials=[injection_input(item) for item in credentials],
         )
-        try:
-            credential_metadata = []
-            if credentials is None:
-                if public_egress is not None:
-                    resp = self._rpc.create_session_with_public_egress(pb.CreateSessionWithPublicEgressRequest(request=req)).response
+        image_deadline = time.monotonic() + timeout if container_image and timeout is not None and timeout > 0 else None
+        for attempt in itertools.count(1):
+            try:
+                credential_metadata = []
+                if credentials is None:
+                    if public_egress is not None:
+                        resp = self._rpc.create_session_with_public_egress(pb.CreateSessionWithPublicEgressRequest(request=req)).response
+                    else:
+                        resp = self._rpc.create_session(req)
                 else:
-                    resp = self._rpc.create_session(req)
-            else:
-                result = self._rpc.create_session_with_injection_credentials(
-                    credential_request
-                )
-                resp = result.created
-                credential_metadata = [injection_metadata(item) for item in result.credentials]
-        except Exception as err:
-            mapped = map_rpc_error(err) if credentials is None else safe_injection_error(err)
-            if isinstance(mapped, TemplateRuntimeFailedError) and mapped.sandbox is not None:
-                if credentials is not None:
-                    mapped.credentials = credential_metadata
-                session = mapped.sandbox
-                if session.id and not public_egress_acknowledged(public_egress, session.egress.public_egress):
+                    result = self._rpc.create_session_with_injection_credentials(
+                        credential_request
+                    )
+                    resp = result.created
+                    credential_metadata = [injection_metadata(item) for item in result.credentials]
+                break
+            except Exception as err:
+                pending_build_id = _container_image_build_to_await(container_image, attempt, err)
+                if pending_build_id:
                     try:
-                        cleanup_unsupported_public_egress(self._rpc, session.id)
-                    except Exception as cleanup_error:
-                        if credentials is not None:
-                            cleanup_error.credentials = credential_metadata
-                            raise cleanup_error from mapped
-                        raise
-            if credentials is not None:
-                raise mapped from None
-            raise mapped from err
+                        self.templates.wait_build(
+                            pending_build_id,
+                            timeout=_container_image_wait_timeout(image_deadline),
+                            on_event=container_image.on_build_event if isinstance(container_image, CreateContainerImage) else None,
+                        )
+                    except _TemplateBuildWaitTimeout:
+                        raise ContainerImageWaitTimeoutError("Image preparation timed out") from None
+                    continue
+                mapped = map_rpc_error(err) if credentials is None else safe_injection_error(err)
+                if isinstance(mapped, TemplateRuntimeFailedError) and mapped.sandbox is not None:
+                    if credentials is not None:
+                        mapped.credentials = credential_metadata
+                    session = mapped.sandbox
+                    if session.id and not public_egress_acknowledged(public_egress, session.egress.public_egress):
+                        try:
+                            cleanup_unsupported_public_egress(self._rpc, session.id)
+                        except Exception as cleanup_error:
+                            if credentials is not None:
+                                cleanup_error.credentials = credential_metadata
+                                raise cleanup_error from mapped
+                            raise
+                if credentials is not None:
+                    raise mapped from None
+                raise mapped from err
 
         if any(
             (port.port, port.protocol) not in {(accepted.port, accepted.protocol) for accepted in resp.session.tailnet_status.exposed_ports}
@@ -701,6 +737,38 @@ def _normalize_tags(tags: list[str]) -> list[str]:
     return [tag.strip().lower() for tag in tags if tag.strip()]
 
 
+# How long a create waits for a container image to be prepared.
+CONTAINER_IMAGE_BUILD_WAIT_TIMEOUT = 3600.0
+# A prepared image can expire between the build finishing and the retried create.
+_CONTAINER_IMAGE_CREATE_ATTEMPTS = 3
+
+
+def _container_image(container_image: str | CreateContainerImage) -> CreateContainerImage:
+    image = CreateContainerImage(container_image) if isinstance(container_image, str) else container_image
+    if not image.ref.strip():
+        raise ValueError("container_image ref is required")
+    return image
+
+
+def _container_image_wait_timeout(deadline: float | None) -> float:
+    if deadline is None:
+        return CONTAINER_IMAGE_BUILD_WAIT_TIMEOUT
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ContainerImageWaitTimeoutError("Image preparation timed out") from None
+    return min(CONTAINER_IMAGE_BUILD_WAIT_TIMEOUT, remaining)
+
+
+def _container_image_build_to_await(container_image: str | CreateContainerImage | None, attempt: int, err: Exception) -> str:
+    """The image build a waiting create follows before retrying, or ""."""
+    if not container_image or attempt >= _CONTAINER_IMAGE_CREATE_ATTEMPTS:
+        return ""
+    if isinstance(container_image, CreateContainerImage) and container_image.fail_if_not_ready:
+        return ""
+    mapped = map_rpc_error(err)
+    return mapped.build_id if isinstance(mapped, ContainerImageNotReadyError) else ""
+
+
 def _registry_ref(image: str | Image) -> str:
     """Resolve a launch ref; Image objects pin their immutable digest ref."""
     if isinstance(image, str):
@@ -744,6 +812,7 @@ def build_create_session_request(
     ssh_authorized_keys: list[str] | None = None,
     snapshot_id: str | None = None,
     image: str | Image | None = None,
+    container_image: str | CreateContainerImage | None = None,
     from_template_spec: str | Template | None = None,
     setup_env: dict[str, str] | None = None,
     setup_secrets: dict[str, str] | None = None,
@@ -823,9 +892,9 @@ def build_create_session_request(
         req.memory_mb = memory_mb
     if disk_size_gb is not None:
         req.disk_size_gb = disk_size_gb
-    if sum(1 for source in (snapshot_id, image, from_template_spec) if source) > 1:
+    if sum(1 for source in (snapshot_id, image, from_template_spec, container_image) if source) > 1:
         raise ValueError(
-            "only one of image, snapshot_id, or from_template_spec may be set"
+            "only one of image, container_image, snapshot_id, or from_template_spec may be set"
         )
     if snapshot_id:
         req.snapshot_id = snapshot_id
@@ -833,6 +902,16 @@ def build_create_session_request(
         req.registry_ref = _registry_ref(image)
     if from_template_spec:
         req.template_spec_id = _template_id(from_template_spec)
+    if container_image:
+        image = _container_image(container_image)
+        # The SDK waits on the build itself, so the create RPC never stays open for the whole build.
+        req.container_image.CopyFrom(
+            pb.CreateSessionContainerImage(
+                ref=image.ref.strip(),
+                credential_id=_resource_id(image.credential, "credential") if image.credential else "",
+                fail_if_not_ready=True,
+            )
+        )
     if github_token:
         req.env["GH_TOKEN"] = github_token
         req.env["GIT_TOKEN"] = github_token

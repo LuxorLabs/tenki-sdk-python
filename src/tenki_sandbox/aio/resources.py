@@ -30,6 +30,7 @@ from ..errors import (
     SnapshotWaitTimeoutError,
     template_build_failed_error,
     TemplateBuildWaitCancelledError,
+    _TemplateBuildWaitTimeout,
     VolumeNotFoundError,
     VolumeSyncPendingError,
     map_rpc_error,
@@ -743,7 +744,7 @@ class AsyncTemplates:
             if build.state == "FAILED":
                 raise template_build_failed_error(build)
             await asyncio.sleep(0.5)
-        raise TimeoutError(f"timeout waiting for template build {build_id}")
+        raise _TemplateBuildWaitTimeout(f"timeout waiting for template build {build_id}")
 
     async def cancel_build(self, build_ref: TemplateBuild | str) -> TemplateBuild:
         """Explicitly cancel the remote build; returns the terminal build."""

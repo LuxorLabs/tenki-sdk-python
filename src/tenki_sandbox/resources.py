@@ -28,6 +28,7 @@ from .errors import (
     SnapshotWaitTimeoutError,
     template_build_failed_error,
     TemplateBuildWaitCancelledError,
+    _TemplateBuildWaitTimeout,
     VolumeNotFoundError,
     VolumeSyncPendingError,
     map_rpc_error,
@@ -734,7 +735,7 @@ class Templates:
                     )
             else:
                 time.sleep(0.5)
-        raise TimeoutError(f"timeout waiting for template build {build_id}")
+        raise _TemplateBuildWaitTimeout(f"timeout waiting for template build {build_id}")
 
     def cancel_build(self, build_ref: TemplateBuild | str) -> TemplateBuild:
         """Explicitly cancel the remote build; returns the terminal build."""
