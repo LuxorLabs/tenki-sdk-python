@@ -517,6 +517,10 @@ def test_container_image_errors_map_by_failure_code():
         ContainerImageUnsupportedError,
     )
     assert isinstance(
+        map_rpc_error(_ConnectError("failed_precondition", "IMAGE_REGISTRY_AUTH_FAILED: the registry rejected it")),
+        ContainerImagePullFailedError,
+    )
+    assert isinstance(
         map_rpc_error(_ConnectError("unavailable", "IMAGE_REGISTRY_UNAVAILABLE: could not resolve x")),
         UnavailableError,
     )

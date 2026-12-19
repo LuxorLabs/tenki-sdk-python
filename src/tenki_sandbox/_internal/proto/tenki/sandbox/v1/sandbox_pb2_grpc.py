@@ -2,6 +2,7 @@
 """Client and server classes corresponding to protobuf-defined services."""
 import grpc
 
+from tenki_sandbox._internal.proto.tenki.sandbox.v1 import registry_credential_pb2 as tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2
 from tenki_sandbox._internal.proto.tenki.sandbox.v1 import registry_pb2 as tenki_dot_sandbox_dot_v1_dot_registry__pb2
 from tenki_sandbox._internal.proto.tenki.sandbox.v1 import sandbox_pb2 as tenki_dot_sandbox_dot_v1_dot_sandbox__pb2
 from tenki_sandbox._internal.proto.tenki.sandbox.v1 import session_injection_credentials_pb2 as tenki_dot_sandbox_dot_v1_dot_session__injection__credentials__pb2
@@ -221,6 +222,31 @@ class SandboxServiceStub(object):
                 '/tenki.sandbox.v1.SandboxService/SaveStorageDefaults',
                 request_serializer=tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.SaveStorageDefaultsRequest.SerializeToString,
                 response_deserializer=tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.SaveStorageDefaultsResponse.FromString,
+                _registered_method=True)
+        self.CreateRegistryCredential = channel.unary_unary(
+                '/tenki.sandbox.v1.SandboxService/CreateRegistryCredential',
+                request_serializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.CreateRegistryCredentialRequest.SerializeToString,
+                response_deserializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.CreateRegistryCredentialResponse.FromString,
+                _registered_method=True)
+        self.GetRegistryCredential = channel.unary_unary(
+                '/tenki.sandbox.v1.SandboxService/GetRegistryCredential',
+                request_serializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.GetRegistryCredentialRequest.SerializeToString,
+                response_deserializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.GetRegistryCredentialResponse.FromString,
+                _registered_method=True)
+        self.ListRegistryCredentials = channel.unary_unary(
+                '/tenki.sandbox.v1.SandboxService/ListRegistryCredentials',
+                request_serializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.ListRegistryCredentialsRequest.SerializeToString,
+                response_deserializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.ListRegistryCredentialsResponse.FromString,
+                _registered_method=True)
+        self.UpdateRegistryCredential = channel.unary_unary(
+                '/tenki.sandbox.v1.SandboxService/UpdateRegistryCredential',
+                request_serializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.UpdateRegistryCredentialRequest.SerializeToString,
+                response_deserializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.UpdateRegistryCredentialResponse.FromString,
+                _registered_method=True)
+        self.DeleteRegistryCredential = channel.unary_unary(
+                '/tenki.sandbox.v1.SandboxService/DeleteRegistryCredential',
+                request_serializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.DeleteRegistryCredentialRequest.SerializeToString,
+                response_deserializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.DeleteRegistryCredentialResponse.FromString,
                 _registered_method=True)
         self.ExecuteCommand = channel.unary_unary(
                 '/tenki.sandbox.v1.SandboxService/ExecuteCommand',
@@ -813,6 +839,38 @@ class SandboxServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def SaveStorageDefaults(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CreateRegistryCredential(self, request, context):
+        """Registry credentials container image builds pull private images with. Only workspace admins and API keys with
+        Secrets access manage them; secrets are never returned.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetRegistryCredential(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListRegistryCredentials(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def UpdateRegistryCredential(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def DeleteRegistryCredential(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -1445,6 +1503,31 @@ def add_SandboxServiceServicer_to_server(servicer, server):
                     servicer.SaveStorageDefaults,
                     request_deserializer=tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.SaveStorageDefaultsRequest.FromString,
                     response_serializer=tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.SaveStorageDefaultsResponse.SerializeToString,
+            ),
+            'CreateRegistryCredential': grpc.unary_unary_rpc_method_handler(
+                    servicer.CreateRegistryCredential,
+                    request_deserializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.CreateRegistryCredentialRequest.FromString,
+                    response_serializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.CreateRegistryCredentialResponse.SerializeToString,
+            ),
+            'GetRegistryCredential': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetRegistryCredential,
+                    request_deserializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.GetRegistryCredentialRequest.FromString,
+                    response_serializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.GetRegistryCredentialResponse.SerializeToString,
+            ),
+            'ListRegistryCredentials': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListRegistryCredentials,
+                    request_deserializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.ListRegistryCredentialsRequest.FromString,
+                    response_serializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.ListRegistryCredentialsResponse.SerializeToString,
+            ),
+            'UpdateRegistryCredential': grpc.unary_unary_rpc_method_handler(
+                    servicer.UpdateRegistryCredential,
+                    request_deserializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.UpdateRegistryCredentialRequest.FromString,
+                    response_serializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.UpdateRegistryCredentialResponse.SerializeToString,
+            ),
+            'DeleteRegistryCredential': grpc.unary_unary_rpc_method_handler(
+                    servicer.DeleteRegistryCredential,
+                    request_deserializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.DeleteRegistryCredentialRequest.FromString,
+                    response_serializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.DeleteRegistryCredentialResponse.SerializeToString,
             ),
             'ExecuteCommand': grpc.unary_unary_rpc_method_handler(
                     servicer.ExecuteCommand,
@@ -2876,6 +2959,141 @@ class SandboxService(object):
             '/tenki.sandbox.v1.SandboxService/SaveStorageDefaults',
             tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.SaveStorageDefaultsRequest.SerializeToString,
             tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.SaveStorageDefaultsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CreateRegistryCredential(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.sandbox.v1.SandboxService/CreateRegistryCredential',
+            tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.CreateRegistryCredentialRequest.SerializeToString,
+            tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.CreateRegistryCredentialResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetRegistryCredential(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.sandbox.v1.SandboxService/GetRegistryCredential',
+            tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.GetRegistryCredentialRequest.SerializeToString,
+            tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.GetRegistryCredentialResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListRegistryCredentials(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.sandbox.v1.SandboxService/ListRegistryCredentials',
+            tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.ListRegistryCredentialsRequest.SerializeToString,
+            tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.ListRegistryCredentialsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def UpdateRegistryCredential(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.sandbox.v1.SandboxService/UpdateRegistryCredential',
+            tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.UpdateRegistryCredentialRequest.SerializeToString,
+            tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.UpdateRegistryCredentialResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def DeleteRegistryCredential(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.sandbox.v1.SandboxService/DeleteRegistryCredential',
+            tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.DeleteRegistryCredentialRequest.SerializeToString,
+            tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.DeleteRegistryCredentialResponse.FromString,
             options,
             channel_credentials,
             insecure,

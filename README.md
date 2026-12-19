@@ -800,13 +800,21 @@ See `examples/template_builder.py` for the full filesystem/memory workflow.
 
 ### Container images
 
-`from_container_image(ref, platform=None, user=None, env=None)` bases a template on a
+`from_container_image(ref, platform=None, user=None, env=None, credential=None)` bases a template on a
 public OCI image such as `ubuntu:24.04` or `python:3.12-slim` (`from_image`
 keeps selecting a Luxor image). Only `linux/amd64` is supported. Steps, exec
 and the start command run as the image's `USER` (or `user`) with its `ENV` and
 `WORKDIR`; `env` adds variables to that environment, like a Dockerfile `ENV`
 (`runtime_env` reaches only the start command). `start_from_image()` runs its
 `ENTRYPOINT` and `CMD`. A Git context is optional.
+
+`credential` names the registry credential to pull a private image with; the
+build fails if the registry rejects it. Without it, the build uses the
+workspace's only credential for the image's registry and, if the registry
+rejects that credential, pulls the image anonymously with a warning in the
+build log. When the workspace has several credentials for the registry, the
+build pulls anonymously and fails with `IMAGE_REGISTRY_CREDENTIAL_AMBIGUOUS`
+only if the image needs one.
 
 ```python
 from luxor_ai import ContainerImageError, TemplateSpec

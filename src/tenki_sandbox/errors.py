@@ -260,6 +260,9 @@ _CONTAINER_IMAGE_ERRORS: dict[str, type[ContainerImageError]] = {
     "IMAGE_PULL_FAILED": ContainerImagePullFailedError,
     "IMAGE_NOT_FOUND": ContainerImagePullFailedError,
     "IMAGE_UNAUTHORIZED": ContainerImagePullFailedError,
+    "IMAGE_REGISTRY_CREDENTIAL_MISSING": ContainerImagePullFailedError,
+    "IMAGE_REGISTRY_CREDENTIAL_AMBIGUOUS": ContainerImagePullFailedError,
+    "IMAGE_REGISTRY_AUTH_FAILED": ContainerImagePullFailedError,
     "IMAGE_REGISTRY_BLOCKED": ContainerImagePullFailedError,
     "IMAGE_DIGEST_MISMATCH": ContainerImagePullFailedError,
 }
