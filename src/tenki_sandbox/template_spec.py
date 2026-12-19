@@ -543,13 +543,78 @@ class TemplateSpec:
         ``checks``. ``snapshot_mode`` (``"filesystem"``/``"memory"``) is only
         valid with ``run_at="build"``.
         """
+        return self._set_start(
+            lambda start: _set_command(start, command, "start"),
+            run_at=run_at,
+            workdir=workdir,
+            restart_policy=restart_policy,
+            ready_when=ready_when,
+            snapshot_mode=snapshot_mode,
+            stop_grace_seconds=stop_grace_seconds,
+            secret_policies=secret_policies,
+            secret_env=secret_env,
+            secret_files=secret_files,
+            variable_env=variable_env,
+        )
+
+    def start_from_image(
+        self,
+        *,
+        run_at: str | None = None,
+        workdir: str | None = None,
+        restart_policy: str | None = None,
+        ready_when: Any | None = None,
+        snapshot_mode: str | None = None,
+        stop_grace_seconds: int | None = None,
+        secret_policies: Sequence[str] | None = None,
+        secret_env: Mapping[str, str] | None = None,
+        secret_files: Sequence[RuntimeSecretFile] | None = None,
+        variable_env: Mapping[str, str] | None = None,
+    ) -> "TemplateSpec":
+        """Run the container image's ENTRYPOINT and CMD as the start command.
+
+        The base must be a container image. Options are those of :meth:`start`.
+        """
+
+        def from_image(start) -> None:
+            start.from_image = True
+
+        return self._set_start(
+            from_image,
+            run_at=run_at,
+            workdir=workdir,
+            restart_policy=restart_policy,
+            ready_when=ready_when,
+            snapshot_mode=snapshot_mode,
+            stop_grace_seconds=stop_grace_seconds,
+            secret_policies=secret_policies,
+            secret_env=secret_env,
+            secret_files=secret_files,
+            variable_env=variable_env,
+        )
+
+    def _set_start(
+        self,
+        set_entrypoint,
+        *,
+        run_at: str | None,
+        workdir: str | None,
+        restart_policy: str | None,
+        ready_when: Any | None,
+        snapshot_mode: str | None,
+        stop_grace_seconds: int | None,
+        secret_policies: Sequence[str] | None,
+        secret_env: Mapping[str, str] | None,
+        secret_files: Sequence[RuntimeSecretFile] | None,
+        variable_env: Mapping[str, str] | None,
+    ) -> "TemplateSpec":
         options = self._runtime_options(
             run_at, restart_policy, ready_when, snapshot_mode, stop_grace_seconds
         )
 
         def mutate(p):
             p.runtime.ClearField("entrypoint")
-            _set_command(p.runtime.start, command, "start")
+            set_entrypoint(p.runtime.start)
             if workdir is not None:
                 p.runtime.start.workdir = workdir
             options(p.runtime)
@@ -976,7 +1041,7 @@ def _validate_spec(p) -> list[str]:
                     )
 
     if p.HasField("runtime"):
-        _validate_runtime(out, p.runtime)
+        _validate_runtime(out, p.runtime, p.base)
 
     if p.HasField("resources"):
         res = p.resources
@@ -994,7 +1059,7 @@ def _validate_spec(p) -> list[str]:
     return out
 
 
-def _validate_runtime(out: list[str], runtime) -> None:
+def _validate_runtime(out: list[str], runtime, base) -> None:
     if not valid_secret_files(runtime.secret_files, len(runtime.secret_env) + len(runtime.variable_env)):
         out.append("runtime.secret_files: invalid secret file declaration")
     if len(runtime.secret_env) > 64:
@@ -1021,7 +1086,12 @@ def _validate_runtime(out: list[str], runtime) -> None:
     if entrypoint is None:
         out.append("runtime: exactly one runtime entrypoint is required")
     elif entrypoint == "start":
-        _check_command_or_argv(out, runtime.start, "runtime.start")
+        if not runtime.start.from_image:
+            _check_command_or_argv(out, runtime.start, "runtime.start")
+        elif runtime.start.command or runtime.start.argv:
+            out.append("runtime.start: from_image cannot be combined with command or argv")
+        if runtime.start.from_image and base.WhichOneof("source") != "container_image":
+            out.append("runtime.start.from_image: requires a container image base")
         _check_path(out, runtime.start.workdir, "runtime.start.workdir", required=False)
     else:
         pc = runtime.process_compose

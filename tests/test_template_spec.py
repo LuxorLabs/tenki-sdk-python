@@ -471,3 +471,27 @@ def test_authored_command_round_trip(text):
     assert base.to_json() == before
     with pytest.raises(ValueError, match="command cannot be empty"):
         base.run("")
+
+
+def test_start_from_image_runs_the_image_entrypoint_and_cmd():
+    base = TemplateSpec.from_dict(
+        {"specVersion": "tenki.template.v1", "base": {"containerImage": {"ref": "nginx:1.27"}}}
+    )
+    spec = base.start_from_image(run_at="build", snapshot_mode="memory", ready_when=[80])
+    assert spec.to_dict()["runtime"]["start"] == {"fromImage": True}
+    spec.validate()
+
+    with pytest.raises(TemplateSpecValidationError) as err:
+        TemplateSpec().start_from_image().validate()
+    assert "runtime.start.from_image: requires a container image base" in err.value.violations
+
+    mixed = TemplateSpec.from_dict(
+        {
+            "specVersion": "tenki.template.v1",
+            "base": {"containerImage": {"ref": "nginx:1.27"}},
+            "runtime": {"start": {"fromImage": True, "command": "nginx"}},
+        }
+    )
+    with pytest.raises(TemplateSpecValidationError) as err:
+        mixed.validate()
+    assert "runtime.start: from_image cannot be combined with command or argv" in err.value.violations
