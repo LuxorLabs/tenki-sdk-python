@@ -299,7 +299,7 @@ def test_validate_aggregates_violations():
     assert any("copy steps require a Git context" in v for v in violations)
     assert any("copy.src" in v for v in violations)
     assert any("copy.dest" in v for v in violations)
-    assert any("timeout_seconds" in v for v in violations)
+    assert any("timeoutSeconds" in v for v in violations)
     assert any("packages[0]" in v for v in violations)
     assert len(violations) >= 5
 
@@ -496,11 +496,11 @@ def test_from_container_image_serializes_without_changing_from_image():
     assert TemplateSpec().from_image("ubuntu:24.04").to_dict()["base"] == {"image": "ubuntu:24.04"}
     with pytest.raises(TemplateSpecValidationError) as err:
         TemplateSpec().from_container_image(" ").validate()
-    assert "base.container_image.ref: is required" in err.value.violations
+    assert "base.containerImage.ref: container image reference cannot be empty" in err.value.violations
     for env in ({"1BAD": "v"}, {"A": "v" * 8193}, {"A": "a\0b"}):
         with pytest.raises(TemplateSpecValidationError) as err:
             TemplateSpec().from_container_image("ubuntu:24.04", env=env).validate()
-        assert [v.split(":")[0] for v in err.value.violations] == ["base.container_image.env"]
+        assert [v.split(":")[0] for v in err.value.violations] == ["base.containerImage.env"]
 
 
 def test_start_from_image_runs_the_image_entrypoint_and_cmd():
@@ -513,7 +513,7 @@ def test_start_from_image_runs_the_image_entrypoint_and_cmd():
 
     with pytest.raises(TemplateSpecValidationError) as err:
         TemplateSpec().start_from_image().validate()
-    assert "runtime.start.from_image: requires a container image base" in err.value.violations
+    assert "runtime.start.fromImage: requires a container image base" in err.value.violations
 
     mixed = TemplateSpec.from_dict(
         {

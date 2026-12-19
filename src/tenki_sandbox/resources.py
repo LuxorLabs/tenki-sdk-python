@@ -599,7 +599,7 @@ class Templates:
         try:
             resp = self._rpc.build_template(req)
         except Exception as err:
-            raise map_rpc_error(err) from err
+            raise map_template_spec_error(err) from err
         warnings = template_warnings_from_proto(resp.warnings)
         emit_warnings(warnings, self._warning_handler, stacklevel=4)
         build = replace(template_build(resp.build), warnings=warnings)

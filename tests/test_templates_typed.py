@@ -26,6 +26,7 @@ from tenki_sandbox.aio.resources import AsyncTemplates
 from tenki_sandbox.client import build_create_session_request
 from tenki_sandbox.errors import (
     ContainerImageTooLargeError,
+    InvalidArgumentError,
     TemplateBuildFailedError,
     TemplateBuildWaitCancelledError,
     TemplateSpecValidationError,
@@ -128,14 +129,30 @@ def _server_validation_error():
                 rule_id="string.pattern",
                 message="workdir must be absolute",
             ),
+            validate_pb2.Violation(
+                field=validate_pb2.FieldPath(
+                    elements=[
+                        validate_pb2.FieldPathElement(field_name="resources", field_number=8),
+                        validate_pb2.FieldPathElement(field_name="cpu_cores"),
+                    ]
+                ),
+                message="out of range",
+            ),
         ]
     )
-    packed = Any()
-    packed.Pack(violations)
+    return _validation_error(violations)
+
+
+def _validation_error(*details):
+    packed_details = []
+    for detail in details:
+        packed = Any()
+        packed.Pack(detail)
+        packed_details.append(packed)
     status = _grpc_status_message_class()(
         code=3,
         message="validation failed",
-        details=[packed],
+        details=packed_details,
     )
 
     class FakeValidationError(Exception):
@@ -151,6 +168,30 @@ def _server_validation_error():
     return FakeValidationError("validation failed")
 
 
+@pytest.mark.parametrize(
+    "roots",
+    [
+        ["name"], ["workspace_id"], ["tags"], ["parent_template_id"], ["build_env"],
+        ["base_image_id"], ["resources"], ["builder_spec", "tags"], [""],
+    ],
+)
+def test_create_keeps_non_spec_violations_as_invalid_arguments(roots):
+    details = []
+    for root in roots:
+        violation = validate_pb2.Violation(message="invalid")
+        if root:
+            element = violation.field.elements.add(field_name=root)
+            if root == "resources":
+                element.field_number = 7
+        details.append(validate_pb2.Violations(violations=[violation]))
+    raw = _validation_error(*details)
+    templates = Templates(FakeTemplatesRPC(create_error=raw))
+    with pytest.raises(InvalidArgumentError, match="^validation failed$") as err:
+        templates.create(name="node-api", spec=_spec())
+    assert type(err.value) is InvalidArgumentError
+    assert err.value.__cause__ is raw
+
+
 def test_create_maps_all_server_spec_violations():
     templates = Templates(FakeTemplatesRPC(create_error=_server_validation_error()))
     with pytest.raises(TemplateSpecValidationError) as err:
@@ -160,9 +201,27 @@ def test_create_maps_all_server_spec_violations():
             spec=_spec(),
         )
     assert err.value.violations == (
-        "builder_spec.steps[0].run: exactly one of command or argv is required",
+        "builderSpec.steps[0].run: exactly one of command or argv is required",
         "workdir: workdir must be absolute",
+        "resources.cpuCores: out of range",
     )
+    assert isinstance(err.value, InvalidArgumentError)
+
+
+def test_create_maps_server_spec_violations_the_transport_already_mapped():
+    raw = _server_validation_error()
+    try:
+        raise InvalidArgumentError("validation failed") from raw
+    except InvalidArgumentError as mapped:
+        transport_error = mapped
+    templates = Templates(FakeTemplatesRPC(create_error=transport_error))
+    with pytest.raises(TemplateSpecValidationError) as err:
+        templates.create(
+            workspace_id="0190a5a0-0000-7000-8000-000000000001",
+            name="node-api",
+            spec=_spec(),
+        )
+    assert err.value.violations[0] == "builderSpec.steps[0].run: exactly one of command or argv is required"
 
 
 def test_update_replaces_spec_atomically_and_patches_metadata():
@@ -373,6 +432,20 @@ async def test_async_templates_typed_flow_matches_sync():
     assert cancelled.state == "FAILED"
 
 
+async def test_async_create_keeps_request_error_from_transport():
+    violations = validate_pb2.Violations()
+    violations.violations.add().field.elements.add(field_name="tags", index=0)
+    raw = _validation_error(violations)
+    transport_error = InvalidArgumentError("validation failed")
+    transport_error.__cause__ = raw
+    templates = AsyncTemplates(AsyncFakeTemplatesRPC(create_error=transport_error))
+    with pytest.raises(InvalidArgumentError, match="^validation failed$") as err:
+        await templates.create(name="node-api", spec=_spec())
+    assert type(err.value) is InvalidArgumentError
+    assert err.value.__cause__ is transport_error
+    assert transport_error.__cause__ is raw
+
+
 async def test_async_create_maps_server_spec_violations():
     templates = AsyncTemplates(
         AsyncFakeTemplatesRPC(create_error=_server_validation_error())
@@ -383,7 +456,11 @@ async def test_async_create_maps_server_spec_violations():
             name="node-api",
             spec=_spec(),
         )
-    assert len(err.value.violations) == 2
+    assert err.value.violations == (
+        "builderSpec.steps[0].run: exactly one of command or argv is required",
+        "workdir: workdir must be absolute",
+        "resources.cpuCores: out of range",
+    )
 
 
 async def test_async_local_cancellation_is_local_only():

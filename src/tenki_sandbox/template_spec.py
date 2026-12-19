@@ -298,15 +298,20 @@ class TemplateSpec:
         platform: str | None = None,
         user: str | None = None,
         env: Mapping[str, str] | None = None,
+        credential: Any = None,
     ) -> "TemplateSpec":
-        """Base on a public OCI image such as ``ubuntu:24.04``; the build pins tags to a digest.
+        """Base on an OCI image such as ``ubuntu:24.04``; the build pins tags to a digest.
 
         Steps, exec and the start command run as the image's USER (or ``user``:
         a name, uid, name:group or uid:gid) with its ENV and WORKDIR. ``env`` adds
         to the image's ENV, replacing variables of the same name, for build steps,
         the start command and every command run in the sandbox.
         ``platform`` must be ``linux/amd64``, the only supported platform.
+        ``credential`` is the registry credential (or its ID) to pull a private
+        image with; omitted uses the workspace's credential for the image's
+        registry, if any.
         """
+        credential_id = _resource_id(credential, "credential") if credential else ""
 
         def mutate(p):
             p.base.container_image.CopyFrom(
@@ -315,6 +320,7 @@ class TemplateSpec:
                     platform=(platform or "").strip(),
                     user=(user or "").strip(),
                     env=dict(env or {}),
+                    credential_id=credential_id,
                 )
             )
 
@@ -979,7 +985,7 @@ def _validate_spec(p) -> list[str]:
         out.append("base.image: is required")
     elif base == "container_image":
         if not p.base.container_image.ref.strip():
-            out.append("base.container_image.ref: is required")
+            out.append("base.container_image.ref: container image reference cannot be empty")
         _validate_container_image_env(out, p.base.container_image.env)
     elif base == "template_id" and not _UUID_RE.match(p.base.template_id):
         out.append("base.template_id: must be a UUID")

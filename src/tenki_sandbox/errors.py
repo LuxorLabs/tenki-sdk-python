@@ -215,6 +215,14 @@ class RegistryImageNotFoundError(SandboxError):
     pass
 
 
+class RegistryCredentialNotFoundError(SandboxError):
+    """The registry credential does not exist or belongs to another workspace."""
+
+
+class RegistryCredentialRoleUnavailableError(SandboxError):
+    """This deployment does not support AWS role registry credentials; use AWS access keys."""
+
+
 class TemplateExistsError(SandboxError):
     pass
 
@@ -292,15 +300,37 @@ class TemplateBuildWaitCancelledError(SandboxError):
         self.build = build
 
 
-class TemplateSpecValidationError(SandboxError, ValueError):
-    """Aggregate local template spec validation failure.
+_VIOLATION_PATH = re.compile(r"^[A-Za-z_][\w]*(?:\[[^\]]*\])*(?:\.[A-Za-z_]\w*(?:\[[^\]]*\])*)*(?=: )")
+_PATH_TOKEN = re.compile(r"\[[^\]]*\]|\w+")
 
-    ``violations`` holds every field-addressable message found; server
-    validation remains authoritative.
+
+def _camel_violation_path(violation: str) -> str:
+    """Spells a violation's field path as the spec JSON and the other SDKs do: base.containerImage.ref."""
+    match = _VIOLATION_PATH.match(violation)
+    if not match:
+        return violation
+
+    def camel(token: re.Match) -> str:
+        text = token.group(0)
+        if text.startswith("["):
+            return text
+        head, *rest = text.split("_")
+        return head + "".join(part[:1].upper() + part[1:] for part in rest)
+
+    return _PATH_TOKEN.sub(camel, match.group(0)) + violation[match.end() :]
+
+
+class TemplateSpecValidationError(InvalidArgumentError):
+    """Aggregate template spec validation failure, local or from the server.
+
+    ``violations`` holds every field-addressable message found, with field
+    paths spelled as in the spec JSON; server validation remains authoritative.
+    Also an InvalidArgumentError, which older SDK versions raised for server
+    validation failures.
     """
 
     def __init__(self, violations) -> None:
-        self.violations = tuple(violations)
+        self.violations = tuple(_camel_violation_path(str(v)) for v in violations)
         message = "invalid template spec"
         if self.violations:
             message += ": " + "; ".join(self.violations)
@@ -585,6 +615,12 @@ def _validation_field_path(path) -> str:
     return value
 
 
+_TEMPLATE_SPEC_ROOTS = {
+    "builder_spec", "builderSpec", "base", "container_image", "containerImage",
+    "spec_version", "specVersion", "workdir", "context", "build", "steps", "runtime", "user",
+}
+
+
 def _template_spec_violation_details(err: Exception) -> tuple[str, ...]:
     from ._internal.proto.buf.validate import validate_pb2
 
@@ -596,6 +632,13 @@ def _template_spec_violation_details(err: Exception) -> tuple[str, ...]:
         if not detail.Unpack(proto):
             continue
         for violation in proto.violations:
+            if not violation.field.elements:
+                return ()
+            root = violation.field.elements[0]
+            # TemplateBuildSpec.resources is field 8. Legacy create/update resources is field 7.
+            spec_resources = root.field_name == "resources" and root.field_number == 8
+            if root.field_name not in _TEMPLATE_SPEC_ROOTS and not spec_resources:
+                return ()
             field = _validation_field_path(violation.field)
             violations.append(
                 f"{field}: {violation.message}" if field else violation.message
@@ -604,13 +647,16 @@ def _template_spec_violation_details(err: Exception) -> tuple[str, ...]:
 
 
 def map_template_spec_error(err: Exception) -> SandboxError:
-    code_fn = getattr(err, "code", None)
+    # The transport already mapped the RPC error; its cause carries the status details.
+    source = err.__cause__ if isinstance(err, SandboxError) and err.__cause__ is not None else err
+    code_fn = getattr(source, "code", None)
     if callable(code_fn):
         code = code_fn()
         if getattr(code, "name", str(code)) == "INVALID_ARGUMENT":
-            violations = _template_spec_violation_details(err)
+            violations = _template_spec_violation_details(source)
             if violations:
                 return TemplateSpecValidationError(violations)
+            return map_rpc_error(source)
     return map_rpc_error(err)
 
 
@@ -664,6 +710,8 @@ def map_rpc_error(err: Exception) -> SandboxError:
             return TemplateNotFoundError(details)
         if "registry image" in msg:
             return RegistryImageNotFoundError(details)
+        if "registry credential" in msg:
+            return RegistryCredentialNotFoundError(details)
         if "no such file or directory" in msg:
             return FileNotFoundError(details)
         if "session" in msg:
@@ -728,6 +776,8 @@ def map_rpc_error(err: Exception) -> SandboxError:
             return VolumeInUseError(details)
         if "inbound access is disabled" in msg:
             return InboundDisabledError(details)
+        if "role registry credentials are not available" in msg:
+            return RegistryCredentialRoleUnavailableError(details)
         if "ssh" in msg:
             return SSHUnavailableError(details)
         return InvalidStateError(details)

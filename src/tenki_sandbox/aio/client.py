@@ -60,6 +60,7 @@ from ..warning import (
 from ._transport import AsyncGrpcSandboxRPC
 from .preview_url import AsyncPreviewUrls
 from .registry import AsyncRegistry
+from ..registry_credentials import AsyncRegistryCredentials
 from ..egress_policies import AsyncEgressPolicies
 from .resources import AsyncSnapshots, AsyncStorageConnections, AsyncTemplates, AsyncVolumes
 from .sandbox import AsyncSandbox
@@ -105,6 +106,7 @@ class AsyncClient:
         self.snapshots = AsyncSnapshots(self._rpc)
         self.templates = AsyncTemplates(self._rpc, warning_handler=warning_handler)
         self.registry = AsyncRegistry(self._rpc)
+        self.registry_credentials = AsyncRegistryCredentials(self._rpc)
 
     def __repr__(self) -> str:
         return f"AsyncClient(base_url={self.base_url!r}, auth_token='[REDACTED]')"

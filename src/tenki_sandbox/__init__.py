@@ -30,6 +30,8 @@ from .errors import (
     VolumeLimitExceededError,
     CapacityUnavailableError,
     RateLimitedError,
+    RegistryCredentialNotFoundError,
+    RegistryCredentialRoleUnavailableError,
     RegistryImageNotFoundError,
     ResumeFailedError,
     ResumeWaitCancelledError,
@@ -69,6 +71,17 @@ from .errors import (
     StorageMountNotFoundError,
 )
 from .egress_policies import EgressPolicies
+from .registry_credentials import (
+    RegistryAWSAccessKeyAuth,
+    RegistryAWSRoleAuth,
+    RegistryBasicAuth,
+    RegistryCredential,
+    RegistryCredentialAuth,
+    RegistryCredentialList,
+    RegistryCredentials,
+    RegistryCredentialTest,
+    RegistryGCPServiceAccountAuth,
+)
 from .disk import DiskUsage
 from .models import (
     CIRunnerSize,
@@ -217,6 +230,8 @@ __all__ = [
     "TemplateRuntimeFailedError",
     "TemplateSpecValidationError",
     "StreamClosedError",
+    "RegistryCredentialNotFoundError",
+    "RegistryCredentialRoleUnavailableError",
     "RegistryImageNotFoundError",
     "RegistryImage",
     "RegistryImageDetail",
@@ -244,6 +259,15 @@ __all__ = [
     "EgressHttpRule",
     "EgressPolicy",
     "EgressPolicies",
+    "RegistryAWSAccessKeyAuth",
+    "RegistryAWSRoleAuth",
+    "RegistryBasicAuth",
+    "RegistryCredential",
+    "RegistryCredentialAuth",
+    "RegistryCredentialList",
+    "RegistryCredentials",
+    "RegistryCredentialTest",
+    "RegistryGCPServiceAccountAuth",
     "EgressPolicyNotFoundError",
     "StorageConnectionNotFoundError",
     "StorageMountAttachCancelledError",

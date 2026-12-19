@@ -248,6 +248,11 @@ class SandboxServiceStub(object):
                 request_serializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.DeleteRegistryCredentialRequest.SerializeToString,
                 response_deserializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.DeleteRegistryCredentialResponse.FromString,
                 _registered_method=True)
+        self.TestRegistryCredential = channel.unary_unary(
+                '/tenki.sandbox.v1.SandboxService/TestRegistryCredential',
+                request_serializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.TestRegistryCredentialRequest.SerializeToString,
+                response_deserializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.TestRegistryCredentialResponse.FromString,
+                _registered_method=True)
         self.ExecuteCommand = channel.unary_unary(
                 '/tenki.sandbox.v1.SandboxService/ExecuteCommand',
                 request_serializer=tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.ExecuteCommandRequest.SerializeToString,
@@ -872,6 +877,13 @@ class SandboxServiceServicer(object):
 
     def DeleteRegistryCredential(self, request, context):
         """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def TestRegistryCredential(self, request, context):
+        """Reads an image manifest with the credential, as a build would; only workspace admins and API keys with Secrets access.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -1528,6 +1540,11 @@ def add_SandboxServiceServicer_to_server(servicer, server):
                     servicer.DeleteRegistryCredential,
                     request_deserializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.DeleteRegistryCredentialRequest.FromString,
                     response_serializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.DeleteRegistryCredentialResponse.SerializeToString,
+            ),
+            'TestRegistryCredential': grpc.unary_unary_rpc_method_handler(
+                    servicer.TestRegistryCredential,
+                    request_deserializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.TestRegistryCredentialRequest.FromString,
+                    response_serializer=tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.TestRegistryCredentialResponse.SerializeToString,
             ),
             'ExecuteCommand': grpc.unary_unary_rpc_method_handler(
                     servicer.ExecuteCommand,
@@ -3094,6 +3111,33 @@ class SandboxService(object):
             '/tenki.sandbox.v1.SandboxService/DeleteRegistryCredential',
             tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.DeleteRegistryCredentialRequest.SerializeToString,
             tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.DeleteRegistryCredentialResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def TestRegistryCredential(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.sandbox.v1.SandboxService/TestRegistryCredential',
+            tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.TestRegistryCredentialRequest.SerializeToString,
+            tenki_dot_sandbox_dot_v1_dot_registry__credential__pb2.TestRegistryCredentialResponse.FromString,
             options,
             channel_credentials,
             insecure,

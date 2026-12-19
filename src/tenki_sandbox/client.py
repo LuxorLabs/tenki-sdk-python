@@ -58,6 +58,7 @@ from .models import (
 )
 from .preview_url import PreviewUrls
 from .registry import Registry
+from .registry_credentials import RegistryCredentials
 from .egress_policies import EgressPolicies
 from . import _storage
 from .resources import Snapshots, StorageConnections, Templates, Volumes
@@ -112,6 +113,7 @@ class Client:
         self.snapshots = Snapshots(self._rpc)
         self.templates = Templates(self._rpc, warning_handler=warning_handler)
         self.registry = Registry(self._rpc)
+        self.registry_credentials = RegistryCredentials(self._rpc)
 
     def __repr__(self) -> str:
         return f"Client(base_url={self.base_url!r}, auth_token='[REDACTED]')"

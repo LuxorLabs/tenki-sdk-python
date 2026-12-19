@@ -37,6 +37,8 @@ from tenki_sandbox._transport import _ConnectError
 from tenki_sandbox.errors import (
     GitOperationFailedError,
     InvalidStateError,
+    RegistryCredentialNotFoundError,
+    RegistryCredentialRoleUnavailableError,
     SessionNotFoundError,
     SessionTerminatedError,
     StorageConnectionDisabledError,
@@ -167,6 +169,20 @@ def test_missing_storage_connection_or_mount_is_not_a_missing_session():
         map_rpc_error(FakeRpcError("NOT_FOUND", "storage mount not found")), StorageMountNotFoundError
     )
     assert isinstance(map_rpc_error(FakeRpcError("NOT_FOUND", "session not found")), SessionNotFoundError)
+
+
+def test_registry_credential_errors_have_their_own_classes():
+    missing = map_rpc_error(FakeRpcError("NOT_FOUND", "registry credential not found"))
+    assert isinstance(missing, RegistryCredentialNotFoundError)
+    assert not isinstance(missing, SessionNotFoundError)
+    role = map_rpc_error(
+        FakeRpcError(
+            "FAILED_PRECONDITION",
+            "AWS role registry credentials are not available; use AWS access keys instead",
+        )
+    )
+    assert isinstance(role, RegistryCredentialRoleUnavailableError)
+    assert not isinstance(role, InvalidStateError)
 
 
 def test_attach_cancelled_by_the_callers_own_detach_has_its_own_error():
