@@ -473,6 +473,36 @@ def test_authored_command_round_trip(text):
         base.run("")
 
 
+def test_from_container_image_serializes_without_changing_from_image():
+    spec = (
+        TemplateSpec()
+        .from_container_image(
+            " ubuntu:24.04 ", platform="linux/amd64", user="app", env={"APP_MODE": "template"}
+        )
+        .run("apt-get update")
+    )
+    # Same document as the TypeScript and Go container image serialization tests.
+    assert json.loads(spec.to_json()) == json.loads(
+        '{"specVersion":"tenki.template.v1","base":{"containerImage":{"ref":"ubuntu:24.04",'
+        '"platform":"linux/amd64","user":"app","env":{"APP_MODE":"template"}}},'
+        '"steps":[{"run":{"command":"apt-get update"}}]}'
+    )
+    spec.validate()
+    assert TemplateSpec.from_json(spec.to_json()).to_dict() == spec.to_dict()
+
+    assert TemplateSpec().from_container_image("ubuntu:24.04").to_dict()["base"] == {
+        "containerImage": {"ref": "ubuntu:24.04"}
+    }
+    assert TemplateSpec().from_image("ubuntu:24.04").to_dict()["base"] == {"image": "ubuntu:24.04"}
+    with pytest.raises(TemplateSpecValidationError) as err:
+        TemplateSpec().from_container_image(" ").validate()
+    assert "base.container_image.ref: is required" in err.value.violations
+    for env in ({"1BAD": "v"}, {"A": "v" * 8193}, {"A": "a\0b"}):
+        with pytest.raises(TemplateSpecValidationError) as err:
+            TemplateSpec().from_container_image("ubuntu:24.04", env=env).validate()
+        assert [v.split(":")[0] for v in err.value.violations] == ["base.container_image.env"]
+
+
 def test_start_from_image_runs_the_image_entrypoint_and_cmd():
     base = TemplateSpec.from_dict(
         {"specVersion": "tenki.template.v1", "base": {"containerImage": {"ref": "nginx:1.27"}}}

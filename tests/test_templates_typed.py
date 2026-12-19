@@ -25,6 +25,7 @@ from tenki_sandbox._pb import template_pb
 from tenki_sandbox.aio.resources import AsyncTemplates
 from tenki_sandbox.client import build_create_session_request
 from tenki_sandbox.errors import (
+    ContainerImageTooLargeError,
     TemplateBuildFailedError,
     TemplateBuildWaitCancelledError,
     TemplateSpecValidationError,
@@ -258,6 +259,19 @@ def test_wait_build_failure_raises_typed_error_with_final_build():
         templates.wait_build(BUILD_ID)
     assert err.value.build.state == "FAILED"
     assert err.value.build.failure.code == "STEP_FAILED"
+
+
+def test_wait_build_container_image_failure_raises_typed_error_with_digest():
+    failed = _build_proto(template_pb.TEMPLATE_BUILD_STATE_FAILED, failure="IMAGE_TOO_LARGE")
+    failed.provenance.container_image_ref = "index.docker.io/library/ubuntu:24.04"
+    failed.provenance.container_image_digest = DIGEST
+    templates = Templates(FakeTemplatesRPC(build_states=[failed]))
+    with pytest.raises(ContainerImageTooLargeError) as err:
+        templates.wait_build(BUILD_ID)
+    assert isinstance(err.value, TemplateBuildFailedError)
+    assert err.value.code == "IMAGE_TOO_LARGE"
+    assert err.value.build.provenance.container_image_ref == "index.docker.io/library/ubuntu:24.04"
+    assert err.value.build.provenance.container_image_digest == DIGEST
 
 
 def test_waited_build_preserves_local_timeout_error():

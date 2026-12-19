@@ -545,6 +545,12 @@ def template_build(proto) -> TemplateBuild | None:
             default_user=proto.provenance.default_user
             if proto.provenance.HasField("default_user")
             else None,
+            container_image_ref=proto.provenance.container_image_ref
+            if proto.provenance.HasField("container_image_ref")
+            else None,
+            container_image_digest=proto.provenance.container_image_digest
+            if proto.provenance.HasField("container_image_digest")
+            else None,
         )
         if proto.HasField("provenance")
         else None,

@@ -280,11 +280,43 @@ class TemplateSpec:
     # Base selection (exactly one of image / template / snapshot)
 
     def from_image(self, image: Any) -> "TemplateSpec":
-        """Base on a Luxor-managed image ID or registry ref (or an Image)."""
+        """Base on a Luxor-managed image ID or registry ref (or an Image).
+
+        See ``from_container_image`` for OCI images.
+        """
         ref = _image_ref(image)
 
         def mutate(p):
             p.base.image = ref
+
+        return self._evolve(mutate)
+
+    def from_container_image(
+        self,
+        ref: str,
+        *,
+        platform: str | None = None,
+        user: str | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> "TemplateSpec":
+        """Base on a public OCI image such as ``ubuntu:24.04``; the build pins tags to a digest.
+
+        Steps, exec and the start command run as the image's USER (or ``user``:
+        a name, uid, name:group or uid:gid) with its ENV and WORKDIR. ``env`` adds
+        to the image's ENV, replacing variables of the same name, for build steps,
+        the start command and every command run in the sandbox.
+        ``platform`` must be ``linux/amd64``, the only supported platform.
+        """
+
+        def mutate(p):
+            p.base.container_image.CopyFrom(
+                template_pb.TemplateContainerImage(
+                    ref=ref.strip(),
+                    platform=(platform or "").strip(),
+                    user=(user or "").strip(),
+                    env=dict(env or {}),
+                )
+            )
 
         return self._evolve(mutate)
 
@@ -945,6 +977,10 @@ def _validate_spec(p) -> list[str]:
         out.append("base: exactly one base source is required")
     elif base == "image" and not p.base.image:
         out.append("base.image: is required")
+    elif base == "container_image":
+        if not p.base.container_image.ref.strip():
+            out.append("base.container_image.ref: is required")
+        _validate_container_image_env(out, p.base.container_image.env)
     elif base == "template_id" and not _UUID_RE.match(p.base.template_id):
         out.append("base.template_id: must be a UUID")
     elif base == "snapshot_id" and not _UUID_RE.match(p.base.snapshot_id):
@@ -1057,6 +1093,22 @@ def _validate_spec(p) -> list[str]:
     if len(p.build.env) > 256:
         out.append("build.env: at most 256 entries")
     return out
+
+
+def _validate_container_image_env(out: list[str], env: Mapping[str, str]) -> None:
+    if len(env) > 64:
+        out.append("base.container_image.env: at most 64 entries")
+    for key, value in env.items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", key):
+            out.append(
+                f"base.container_image.env: name {key!r} must match"
+                " [A-Za-z_][A-Za-z0-9_]* and be at most 128 characters"
+            )
+        if len(value.encode()) > 8192 or "\0" in value:
+            out.append(
+                f"base.container_image.env: value for {key!r} must be at most"
+                " 8192 bytes without NUL"
+            )
 
 
 def _validate_runtime(out: list[str], runtime, base) -> None:

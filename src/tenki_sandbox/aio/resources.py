@@ -19,7 +19,7 @@ from ..errors import (
     SnapshotNotDurableError,
     SnapshotNotFoundError,
     SnapshotWaitTimeoutError,
-    TemplateBuildFailedError,
+    template_build_failed_error,
     TemplateBuildWaitCancelledError,
     VolumeNotFoundError,
     VolumeSyncPendingError,
@@ -679,12 +679,7 @@ class AsyncTemplates:
             if build.state == "READY":
                 return build
             if build.state == "FAILED":
-                raise TemplateBuildFailedError(
-                    build.failure.message
-                    if build.failure
-                    else build.error or "template build failed",
-                    build,
-                )
+                raise template_build_failed_error(build)
             await asyncio.sleep(0.5)
         raise TimeoutError(f"timeout waiting for template build {build_id}")
 

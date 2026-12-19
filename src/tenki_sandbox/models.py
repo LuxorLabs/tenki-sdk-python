@@ -628,6 +628,10 @@ class TemplateBuildProvenance:
     build_secret_keys: tuple[str, ...] = ()
     # The default user the build recorded for sessions from its image.
     default_user: str | None = None
+    # Normalized container image reference, e.g. index.docker.io/library/ubuntu:24.04.
+    container_image_ref: str | None = None
+    # linux/amd64 manifest digest the build pulled for container_image_ref.
+    container_image_digest: str | None = None
 
 
 @dataclass(frozen=True)

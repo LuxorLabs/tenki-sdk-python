@@ -798,6 +798,40 @@ Checkout `mode` uses `"contents"` or `"directory"`; runtime `runAt`,
 unknown fields and enum values are rejected.
 See `examples/template_builder.py` for the full filesystem/memory workflow.
 
+### Container images
+
+`from_container_image(ref, platform=None, user=None, env=None)` bases a template on a
+public OCI image such as `ubuntu:24.04` or `python:3.12-slim` (`from_image`
+keeps selecting a Luxor image). Only `linux/amd64` is supported. Steps, exec
+and the start command run as the image's `USER` (or `user`) with its `ENV` and
+`WORKDIR`; `env` adds variables to that environment, like a Dockerfile `ENV`
+(`runtime_env` reaches only the start command). `start_from_image()` runs its
+`ENTRYPOINT` and `CMD`. A Git context is optional.
+
+```python
+from luxor_ai import ContainerImageError, TemplateSpec
+
+spec = TemplateSpec().from_container_image("ubuntu:24.04").run(
+    "apt-get update && apt-get install -y curl"
+)
+template = client.templates.create(name="ubuntu-curl", spec=spec)
+
+try:
+    build = client.templates.build(template, wait_for_completion=True)
+except ContainerImageError as err:  # e.g. ContainerImagePullFailedError, err.code == "IMAGE_NOT_FOUND"
+    raise
+print(build.provenance.container_image_digest)  # sha256:... the tag resolved to
+sb = client.create(image=build.image)
+print(sb.exec("cat", "/etc/os-release").stdout)
+```
+
+Container image failures subclass `TemplateBuildFailedError` and carry the
+server's `code`: `ContainerImageUnsupportedError` (no shell, not linux/amd64,
+unsupported manifest or layer), `ContainerImageTooLargeError` (over the image
+size limit or the template disk) and `ContainerImagePullFailedError` (not found,
+unauthorized, blocked registry, digest mismatch). `build` is set when the build
+had started; a registry outage raises the retryable `UnavailableError`.
+
 ## Workspace secrets
 
 Workspace clients manage secrets independently of sandbox Sessions:

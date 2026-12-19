@@ -17,7 +17,7 @@ from .errors import (
     SnapshotNotDurableError,
     SnapshotNotFoundError,
     SnapshotWaitTimeoutError,
-    TemplateBuildFailedError,
+    template_build_failed_error,
     TemplateBuildWaitCancelledError,
     VolumeNotFoundError,
     VolumeSyncPendingError,
@@ -663,12 +663,7 @@ class Templates:
             if build.state == "READY":
                 return build
             if build.state == "FAILED":
-                raise TemplateBuildFailedError(
-                    build.failure.message
-                    if build.failure
-                    else build.error or "template build failed",
-                    build,
-                )
+                raise template_build_failed_error(build)
             if cancel_event is not None:
                 if cancel_event.wait(0.5):
                     raise TemplateBuildWaitCancelledError(

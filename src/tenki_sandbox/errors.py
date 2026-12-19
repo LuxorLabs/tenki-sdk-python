@@ -225,6 +225,58 @@ class TemplateBuildFailedError(SandboxError):
         self.build = build
 
 
+class ContainerImageError(TemplateBuildFailedError):
+    """The container image base failed to resolve, pull or convert.
+
+    ``code`` is the server's IMAGE_* failure code; ``build`` is None when the
+    build request was rejected before a build started.
+    """
+
+    def __init__(self, message: str, code: str, build=None) -> None:
+        super().__init__(message, build)
+        self.code = code
+
+
+class ContainerImageUnsupportedError(ContainerImageError):
+    """The image cannot boot as a sandbox: no shell, not linux/amd64, or an unsupported manifest or layer."""
+
+
+class ContainerImageTooLargeError(ContainerImageError):
+    """The image exceeds the image size limit or the template's disk."""
+
+
+class ContainerImagePullFailedError(ContainerImageError):
+    """The registry refused, could not find, or failed to serve the image."""
+
+
+# Same table as CONTAINER_IMAGE_ERRORS in errors.ts and containerImageErrorKinds in errors.go.
+_CONTAINER_IMAGE_ERRORS: dict[str, type[ContainerImageError]] = {
+    "IMAGE_NO_SHELL": ContainerImageUnsupportedError,
+    "IMAGE_PLATFORM_UNSUPPORTED": ContainerImageUnsupportedError,
+    "IMAGE_MANIFEST_UNSUPPORTED": ContainerImageUnsupportedError,
+    "IMAGE_LAYER_INVALID": ContainerImageUnsupportedError,
+    "IMAGE_TOO_LARGE": ContainerImageTooLargeError,
+    "IMAGE_DISK_TOO_SMALL": ContainerImageTooLargeError,
+    "IMAGE_PULL_FAILED": ContainerImagePullFailedError,
+    "IMAGE_NOT_FOUND": ContainerImagePullFailedError,
+    "IMAGE_UNAUTHORIZED": ContainerImagePullFailedError,
+    "IMAGE_REGISTRY_BLOCKED": ContainerImagePullFailedError,
+    "IMAGE_DIGEST_MISMATCH": ContainerImagePullFailedError,
+}
+
+_CONTAINER_IMAGE_CODE = re.compile(r"^(IMAGE_[A-Z_]+): ")
+
+
+def template_build_failed_error(build) -> TemplateBuildFailedError:
+    """The error a FAILED build raises: a ContainerImageError subclass for container image failures."""
+    failure = getattr(build, "failure", None)
+    message = (failure.message if failure else None) or build.error or "template build failed"
+    kind = _CONTAINER_IMAGE_ERRORS.get(failure.code) if failure else None
+    if kind is not None:
+        return kind(message, failure.code, build)
+    return TemplateBuildFailedError(message, build)
+
+
 class TemplateBuildInProgressError(SandboxError):
     pass
 
@@ -578,6 +630,9 @@ def map_rpc_error(err: Exception) -> SandboxError:
     if legacy_guest:
         return CapabilityUnavailableError(details, primitive=legacy_guest.group(1))
     if code_name == "FAILED_PRECONDITION":
+        image_code = _CONTAINER_IMAGE_CODE.match(details)
+        if image_code and image_code.group(1) in _CONTAINER_IMAGE_ERRORS:
+            return _CONTAINER_IMAGE_ERRORS[image_code.group(1)](details, image_code.group(1))
         runtime_failure = _template_runtime_failure_detail(err)
         if runtime_failure is not None:
             from ._convert import sandbox_info
