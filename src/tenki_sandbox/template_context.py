@@ -346,10 +346,19 @@ def get_context_request(workspace_id: str, sha256: str):
     return template_pb.GetTemplateContextRequest(workspace_id=workspace_id, sha256=sha256)
 
 
-def begin_upload_request(workspace_id: str, sha256: str, size: int):
-    return template_pb.BeginTemplateContextUploadRequest(
+def dockerfile_of(spec):
+    """The spec's Dockerfile, which an upload begin carries so the server can refuse it before any byte is sent."""
+    proto = spec.to_proto()
+    return proto.dockerfile if proto.HasField("dockerfile") else None
+
+
+def begin_upload_request(workspace_id: str, sha256: str, size: int, dockerfile=None):
+    req = template_pb.BeginTemplateContextUploadRequest(
         workspace_id=workspace_id, sha256=sha256, size_bytes=size
     )
+    if dockerfile is not None:
+        req.dockerfile.CopyFrom(dockerfile)
+    return req
 
 
 def upload_part_request(workspace_id: str, sha256: str, upload_id: str, part_number: int, data: bytes):

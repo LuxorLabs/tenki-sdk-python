@@ -503,7 +503,7 @@ class Templates:
         if workspace_id and workspace_id.strip():
             req.workspace_id = workspace_id.strip()
         if spec is not None and (local := spec.local_context_to_upload()) is not None:
-            archive = self._upload_context(local, req.workspace_id)
+            archive = self._upload_context(local, req.workspace_id, _context.dockerfile_of(spec))
             req.builder_spec.CopyFrom(spec.with_uploaded_context(archive.sha256).to_proto())
         try:
             resp = self._rpc.create_template(req)
@@ -551,7 +551,7 @@ class Templates:
         )
         if spec is not None and (local := spec.local_context_to_upload()) is not None:
             target = self.get(template_id).workspace_id
-            archive = self._upload_context(local, target)
+            archive = self._upload_context(local, target, _context.dockerfile_of(spec))
             req.builder_spec.CopyFrom(spec.with_uploaded_context(archive.sha256).to_proto())
         try:
             resp = self._rpc.update_template(req)
@@ -573,7 +573,9 @@ class Templates:
             local = replace(local, paths=(".",))
         return self._upload_context(local, (workspace_id or "").strip())
 
-    def _upload_context(self, local: LocalContext, workspace_id: str) -> TemplateContextArchive:
+    def _upload_context(
+        self, local: LocalContext, workspace_id: str, dockerfile=None
+    ) -> TemplateContextArchive:
         with tempfile.TemporaryFile(prefix="luxor-build-context-", suffix=".tar.gz") as file:
             sha256, size = _context.write_context_archive(file, local)
             try:
@@ -584,7 +586,7 @@ class Templates:
                     raise map_rpc_error(err) from err
             begun = _call(
                 self._rpc.begin_template_context_upload,
-                _context.begin_upload_request(workspace_id, sha256, size),
+                _context.begin_upload_request(workspace_id, sha256, size, dockerfile),
             )
             if not begun.upload_id:
                 return template_context_archive(begun.context, uploaded=False)
@@ -810,7 +812,7 @@ def build_create_template_request(
             or disk_size_gb
         ):
             raise ValueError(_SPEC_LEGACY_CONFLICT)
-        spec.validate()
+        spec._validate_for_submission()
     validate_template_resources(cpu_cores, memory_mb, disk_size_gb)
 
     req = template_pb.CreateTemplateRequest(
@@ -864,7 +866,7 @@ def build_update_template_request(
             or disk_size_gb
         ):
             raise ValueError(_SPEC_LEGACY_CONFLICT)
-        spec.validate()
+        spec._validate_for_submission()
     validate_template_resources(cpu_cores, memory_mb, disk_size_gb)
 
     req = template_pb.UpdateTemplateRequest(template_id=template_id)

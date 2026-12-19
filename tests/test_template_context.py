@@ -6,7 +6,7 @@ import pytest
 
 from tenki_sandbox import AsyncClient, Client, LocalContext, TemplateSpec
 from tenki_sandbox._pb import template_pb
-from tenki_sandbox.errors import PermissionDeniedError, TemplateSpecValidationError
+from tenki_sandbox.errors import InvalidArgumentError, PermissionDeniedError, TemplateSpecValidationError
 from tenki_sandbox.template_context import (
     _CONTEXT_EPOCH,
     _IgnoreMatcher,
@@ -282,6 +282,49 @@ def _assert_uploaded_once(rpc, first_parts):
     assert names == sorted(names) and len(names) == 3
 
 
+@pytest.mark.parametrize("op", ["COPY", "ADD"])
+def test_imported_dockerfile_requires_context_before_submission(tmp_path, op):
+    rpc = ContextUploadRPC()
+    templates = Client(rpc=rpc).templates
+    (tmp_path / "app").write_text("hello")
+    path = tmp_path / "Dockerfile"
+    path.write_text(f"FROM alpine\n{op} app /app\n")
+    original = TemplateSpec().from_dockerfile(str(path))
+    assert str(tmp_path) not in original.to_json()
+    for spec in (
+        TemplateSpec.from_json(original.to_json()),
+        TemplateSpec.from_dict(original.to_dict()),
+        TemplateSpec.from_proto(original.to_proto()),
+    ):
+        spec.validate()
+        assert spec.local_context_to_upload() is None
+        with pytest.raises(TemplateSpecValidationError, match="with_local_context"):
+            templates.create(name="app", spec=spec)
+        with pytest.raises(TemplateSpecValidationError, match="with_uploaded_context"):
+            templates.update(TEMPLATE_ID, spec=spec)
+    assert rpc.calls == rpc.created == []
+
+    templates.create(name="app", spec=spec.with_local_context(LocalContext(dir=tmp_path)))
+    digest = rpc.created[0].builder_spec.context.source.upload.sha256
+    assert "app" in archive_names(rpc.stored[digest])
+    rpc.calls.clear()
+    uploaded = TemplateSpec.from_json(spec.with_uploaded_context(digest).to_json())
+    templates.update(TEMPLATE_ID, spec=uploaded)
+    assert rpc.calls == []
+    assert rpc.created[1].builder_spec == uploaded.to_proto()
+
+
+async def test_async_imported_dockerfile_requires_context_before_submission():
+    rpc = AsyncContextUploadRPC()
+    templates = AsyncClient(rpc=rpc).templates
+    spec = TemplateSpec.from_json(TemplateSpec().from_dockerfile("FROM alpine\nCOPY . /app\n").to_json())
+    with pytest.raises(TemplateSpecValidationError, match="with_local_context"):
+        await templates.create(name="app", spec=spec)
+    with pytest.raises(TemplateSpecValidationError, match="with_uploaded_context"):
+        await templates.update(TEMPLATE_ID, spec=spec)
+    assert rpc.calls == rpc.created == []
+
+
 def test_local_context_without_sources_skips_create_and_update_uploads(tmp_path):
     rpc = ContextUploadRPC()
     templates = Client(rpc=rpc).templates
@@ -399,6 +442,30 @@ def test_upload_context_maps_lookup_errors_other_than_not_found(tmp_path):
     with pytest.raises(PermissionDeniedError):
         Client(rpc=rpc).templates.upload_context(LocalContext(dir=tmp_path))
     assert rpc.parts == 0
+
+
+class RejectingDockerfileRPC(ContextUploadRPC):
+    def begin_template_context_upload(self, req):
+        self.calls.append(("begin_template_context_upload", req))
+        if req.HasField("dockerfile"):
+            raise FakeRPCError("INVALID_ARGUMENT")
+        return super().begin_template_context_upload(req)
+
+
+def test_create_template_sends_the_dockerfile_so_a_rejected_one_uploads_nothing(tmp_path):
+    content = "FROM alpine\nONBUILD RUN true\nCOPY . /app\n"
+    write_context_files(tmp_path, {"Dockerfile": content, "app.js": "1"})
+    rpc = RejectingDockerfileRPC()
+    client = Client(rpc=rpc)
+    spec = TemplateSpec().from_dockerfile(str(tmp_path / "Dockerfile"), build_args={"A": "1"})
+
+    with pytest.raises(InvalidArgumentError):
+        client.templates.create(name="app", spec=spec)
+
+    begins = [req for name, req in rpc.calls if name == "begin_template_context_upload"]
+    assert [req.dockerfile.content for req in begins] == [content]
+    assert dict(begins[0].dockerfile.build_args) == {"A": "1"}
+    assert rpc.parts == 0 and rpc.created == []
 
 
 @pytest.mark.parametrize("refresh", [False, True])

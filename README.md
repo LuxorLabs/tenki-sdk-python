@@ -851,6 +851,32 @@ size limit or the template disk) and `ContainerImagePullFailedError` (not found,
 unauthorized, blocked registry, digest mismatch). `build` is set when the build
 had started; a registry outage raises the retryable `UnavailableError`.
 
+### Dockerfiles
+
+If the Dockerfile cannot be read, `from_dockerfile` raises `TemplateSpecValidationError` before the spec is submitted.
+
+`from_dockerfile(path_or_content, context=None, build_args=None, credential=None)` builds a
+template from a single-stage Dockerfile, given as a path or as its text. `FROM`
+becomes the container image base; `RUN`, `COPY`, `ADD` and `WORKDIR` run in
+order with the `USER`, `ENV` and `SHELL` in effect at their line; `CMD` or
+`ENTRYPOINT` becomes the start command. When the Dockerfile has `COPY` or `ADD`,
+`context` (default: the Dockerfile's directory) is uploaded honouring
+`.dockerignore`. `build_args` set `ARG` values and are stored with the template,
+so pass secrets as `build_secrets`, which `RUN` sees as environment variables.
+`credential` names the registry credential to pull a private `FROM` image
+with, as for `from_container_image`.
+Instructions that cannot be translated (multi-stage builds, `ADD <url>`,
+`ONBUILD`, `HEALTHCHECK`, `RUN --mount`) are rejected with their line number;
+`EXPOSE`, `LABEL`, `VOLUME` and `STOPSIGNAL` are ignored with a warning.
+
+JSON preserves the Dockerfile text and any uploaded archive digest. Local paths stay on this machine. After importing a spec that uses `COPY` or `ADD`, use `with_local_context` to select a directory or `with_uploaded_context` to attach an archive if the spec has no digest.
+
+```python
+spec = TemplateSpec().from_dockerfile("./Dockerfile", build_args={"NODE_VERSION": "22"})
+template = client.templates.create(name="web", spec=spec)
+client.templates.build(template, build_secrets={"NPM_TOKEN": token}, wait_for_completion=True)
+```
+
 ## Workspace secrets
 
 Workspace clients manage secrets independently of sandbox Sessions:

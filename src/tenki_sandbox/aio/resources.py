@@ -518,7 +518,7 @@ class AsyncTemplates:
         if workspace_id and workspace_id.strip():
             req.workspace_id = workspace_id.strip()
         if spec is not None and (local := spec.local_context_to_upload()) is not None:
-            archive = await self._upload_context(local, req.workspace_id)
+            archive = await self._upload_context(local, req.workspace_id, _context.dockerfile_of(spec))
             req.builder_spec.CopyFrom(spec.with_uploaded_context(archive.sha256).to_proto())
         try:
             resp = await self._rpc.create_template(req)
@@ -566,7 +566,7 @@ class AsyncTemplates:
         )
         if spec is not None and (local := spec.local_context_to_upload()) is not None:
             target = (await self.get(template_id)).workspace_id
-            archive = await self._upload_context(local, target)
+            archive = await self._upload_context(local, target, _context.dockerfile_of(spec))
             req.builder_spec.CopyFrom(spec.with_uploaded_context(archive.sha256).to_proto())
         try:
             resp = await self._rpc.update_template(req)
@@ -588,7 +588,9 @@ class AsyncTemplates:
             local = replace(local, paths=(".",))
         return await self._upload_context(local, (workspace_id or "").strip())
 
-    async def _upload_context(self, local: LocalContext, workspace_id: str) -> TemplateContextArchive:
+    async def _upload_context(
+        self, local: LocalContext, workspace_id: str, dockerfile=None
+    ) -> TemplateContextArchive:
         with tempfile.TemporaryFile(prefix="luxor-build-context-", suffix=".tar.gz") as file:
             sha256, size = await asyncio.to_thread(_context.write_context_archive, file, local)
             try:
@@ -599,7 +601,7 @@ class AsyncTemplates:
                     raise map_rpc_error(err) from err
             begun = await _call(
                 self._rpc.begin_template_context_upload,
-                _context.begin_upload_request(workspace_id, sha256, size),
+                _context.begin_upload_request(workspace_id, sha256, size, dockerfile),
             )
             if not begun.upload_id:
                 return template_context_archive(begun.context, uploaded=False)

@@ -10,7 +10,9 @@ normalization and the authoritative ``spec_hash`` remain server-owned.
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any, Callable
@@ -336,6 +338,47 @@ class TemplateSpec:
 
         return self._evolve(mutate)
 
+    def from_dockerfile(
+        self,
+        path_or_content: str,
+        *,
+        context: str | os.PathLike[str] | None = None,
+        build_args: Mapping[str, str] | None = None,
+        credential: Any = None,
+    ) -> "TemplateSpec":
+        """Build from a single-stage Dockerfile, given as a path or as its text.
+
+        FROM becomes the container image base, RUN, COPY, ADD and WORKDIR run in
+        order with the USER and ENV in effect, and CMD or ENTRYPOINT becomes the
+        start command. ``context`` is the directory COPY and ADD read, uploaded
+        when the template is created or updated; omitted, it is the Dockerfile's
+        directory, or the current directory for Dockerfile text, when the
+        Dockerfile has COPY or ADD. ``build_args`` set ARG values and are stored
+        with the template: pass secrets as build secrets instead. ``credential``
+        is the registry credential (or its ID) to pull a private FROM image
+        with; omitted uses the workspace's credential for the image's registry,
+        if any. The server rejects instructions it cannot translate, naming
+        their line.
+        """
+        content, directory = _read_dockerfile(path_or_content)
+        credential_id = _resource_id(credential, "credential") if credential else ""
+
+        def mutate(p):
+            p.ClearField("base")
+            p.ClearField("context")
+            p.dockerfile.CopyFrom(
+                template_pb.TemplateDockerfile(
+                    content=content, build_args=dict(build_args or {}), credential_id=credential_id
+                )
+            )
+
+        local = None
+        if context is not None:
+            local = LocalContext(dir=os.fspath(context))
+        elif _dockerfile_reads_context(content):
+            local = LocalContext(dir=directory)
+        return self._with_local(mutate, local)
+
     def from_template(self, template: Any) -> "TemplateSpec":
         """Base on a parent template (resource object or ID)."""
         template_id = _resource_id(template, "from_template")
@@ -398,7 +441,7 @@ class TemplateSpec:
     def with_local_context(self, local: LocalContext) -> "TemplateSpec":
         """Set the directory for copy steps.
 
-        Create and update skip the upload when there are no explicit paths or copy sources.
+        Create and update skip the upload when there are no explicit paths, copy sources or Dockerfile context.
         """
         if not isinstance(local, LocalContext):
             raise TypeError("with_local_context expects a LocalContext")
@@ -435,9 +478,11 @@ class TemplateSpec:
             local = LocalContext()
         else:
             return None
-        if not local.paths:
-            local = replace(local, paths=sources)
-        return local if local.paths else None
+        if local.paths:
+            return local
+        if not sources and _dockerfile_reads_context(self._proto.dockerfile.content):
+            sources = (".",)
+        return replace(local, paths=sources) if sources else None
 
     def user(self, user: str) -> "TemplateSpec":
         """Set the default user of sessions from this template.
@@ -935,6 +980,20 @@ class TemplateSpec:
             raise TemplateSpecValidationError([_SPEC_VERSION_MESSAGE])
         return cls._wrap(proto)
 
+    def _validate_for_submission(self) -> None:
+        self.validate()
+        if (
+            self._local is None
+            and not self._proto.HasField("context")
+            and _dockerfile_reads_context(self._proto.dockerfile.content)
+        ):
+            raise TemplateSpecValidationError(
+                [
+                    "context: Dockerfile COPY and ADD require a build context. "
+                    "Use with_local_context or with_uploaded_context after importing the spec."
+                ]
+            )
+
     def validate(self) -> None:
         """Aggregate local validation; raises TemplateSpecValidationError.
 
@@ -1042,8 +1101,17 @@ def _validate_spec(p) -> list[str]:
         out.append(_SPEC_VERSION_MESSAGE)
 
     base = p.base.WhichOneof("source")
+    if p.HasField("dockerfile"):
+        if p.steps:
+            out.append("steps: steps cannot be combined with a Dockerfile: its RUN, COPY and ADD instructions are the steps")
+        if p.workdir:
+            out.append("workdir: workdir cannot be combined with a Dockerfile: use WORKDIR")
+        if p.context.source.HasField("git"):
+            out.append("context.source.git: a Dockerfile reads an uploaded build context, not a Git context")
+        _validate_dockerfile(out, p.dockerfile)
     if base is None:
-        out.append("base: exactly one base source is required")
+        if not p.HasField("dockerfile"):
+            out.append("base: exactly one base source is required")
     elif base == "image" and not p.base.image:
         out.append("base.image: is required")
     elif base == "container_image":
@@ -1165,6 +1233,113 @@ def _validate_spec(p) -> list[str]:
     if len(p.build.env) > 256:
         out.append("build.env: at most 256 entries")
     return out
+
+
+_MAX_DOCKERFILE_BYTES = 262144
+_DOCKERFILE_DIRECTIVE = re.compile(r"^#\s*(syntax|check|escape)\s*=\s*(.+)$", re.IGNORECASE | re.ASCII)
+_CONTEXT_INSTRUCTION = re.compile(r"^(COPY|ADD)[ \t\v\f\r]", re.IGNORECASE)
+_RUN_HEREDOC = re.compile(
+    r"""^RUN\s+(?:--(?:''|"")*\s+)?<<(-?)["']?([^<"' \t\f\r]+)["']?$""", re.IGNORECASE
+)
+
+_SHELL_LITERAL = re.compile(r'''\\.|'[^']*'|"(?:[^"\\]|\\.)*"''')
+_HEREDOC_WORD = re.compile(r"\s[0-9]*<<[^<\s]")
+
+
+def _dockerfile_reads_context(content: str) -> bool:
+    """Match logical instructions and the single whole-command RUN heredoc supported by the server."""
+    escape = "\\"
+    directives = True
+    parts: list[str] = []
+    terminator = ""
+    chomp = False
+    for raw in content.removeprefix("\ufeff").split("\n"):
+        line = raw.rstrip("\r")
+        if terminator:
+            if (line.lstrip("\t") if chomp else line) == terminator:
+                terminator = ""
+            continue
+
+        trimmed = line.strip()
+        if directives:
+            directive = _DOCKERFILE_DIRECTIVE.match(trimmed)
+            directives = directive is not None
+            if directive and directive[1].lower() == "escape" and directive[2] == "`":
+                escape = "`"
+        if not trimmed or trimmed.startswith("#"):
+            continue
+        line = line.rstrip(" \t")
+        if line.endswith(escape) and not line.endswith(escape * 2):
+            parts.append(line[:-1])
+            continue
+        parts.append(line)
+        command = "".join(parts).strip()
+        parts.clear()
+        if _CONTEXT_INSTRUCTION.match(command):
+            return True
+        if marker := _RUN_HEREDOC.match(command):
+            chomp, terminator = marker[1] == "-", marker[2]
+        elif command[:3].upper() == "RUN" and "<<" in command:
+            # The server rejects embedded heredocs. Never infer an upload from their bodies.
+            if _HEREDOC_WORD.search(_SHELL_LITERAL.sub("_", command)):
+                return False
+    return _CONTEXT_INSTRUCTION.match("".join(parts).strip()) is not None
+
+
+def _read_dockerfile(path_or_content: str) -> tuple[str, str | None]:
+    """Read regular files and treat missing paths and directories as inline text."""
+    if "\n" in path_or_content or "\r" in path_or_content:
+        return path_or_content, None
+    try:
+        info = os.stat(path_or_content)
+    except FileNotFoundError:
+        return path_or_content, None
+    except (OSError, ValueError) as exc:
+        raise TemplateSpecValidationError([f"dockerfile: cannot read {path_or_content}: {exc}"]) from exc
+    if stat.S_ISDIR(info.st_mode):
+        return path_or_content, None
+
+    too_large = f"dockerfile: {path_or_content} is larger than {_MAX_DOCKERFILE_BYTES} bytes"
+
+    def check_file(info: os.stat_result) -> None:
+        if not stat.S_ISREG(info.st_mode):
+            raise TemplateSpecValidationError([f"dockerfile: {path_or_content} is not a regular file"])
+        if info.st_size > _MAX_DOCKERFILE_BYTES:
+            raise TemplateSpecValidationError([too_large])
+
+    def open_nonblocking(path: str, flags: int) -> int:
+        return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+
+    check_file(info)
+    try:
+        with open(path_or_content, "rb", buffering=0, opener=open_nonblocking) as handle:
+            check_file(os.fstat(handle.fileno()))
+            data = bytearray()
+            while chunk := handle.read(_MAX_DOCKERFILE_BYTES + 1 - len(data)):
+                data.extend(chunk)
+                if len(data) > _MAX_DOCKERFILE_BYTES:
+                    raise TemplateSpecValidationError([too_large])
+    except OSError as exc:
+        raise TemplateSpecValidationError([f"dockerfile: cannot read {path_or_content}: {exc}"]) from exc
+    content = data.decode("utf-8")
+    return content, os.path.dirname(path_or_content) or "."
+
+
+def _validate_dockerfile(out: list[str], dockerfile) -> None:
+    if not dockerfile.content.strip():
+        out.append("dockerfile.content: Dockerfile content cannot be empty")
+    if len(dockerfile.content.encode()) > _MAX_DOCKERFILE_BYTES:
+        out.append(f"dockerfile.content: Dockerfile content supports at most {_MAX_DOCKERFILE_BYTES} bytes")
+    if len(dockerfile.build_args) > 64:
+        out.append("dockerfile.build_args: Dockerfile build args support at most 64 entries")
+    for key, value in dockerfile.build_args.items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", key):
+            out.append(
+                f"dockerfile.build_args: build arg {json.dumps(key, ensure_ascii=False)} must match"
+                " [A-Za-z_][A-Za-z0-9_]* and be at most 128 characters"
+            )
+        if len(value.encode()) > 8192:
+            out.append(f"dockerfile.build_args: build arg {json.dumps(key, ensure_ascii=False)} supports at most 8192 bytes")
 
 
 def _validate_container_image_env(out: list[str], env: Mapping[str, str]) -> None:
