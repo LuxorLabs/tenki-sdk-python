@@ -499,9 +499,9 @@ _FROM_BASE_IMAGE_CONFLICT = "from_base_image cannot be combined with image, cont
             _FROM_BASE_IMAGE_CONFLICT,
         ),
         (
-            "When_a_direct_runtime_has_an_unknown_base_then_should_reject",
-            {"direct_runtime": TemplateSpec().from_base_image("v3").start("npm start")},
-            "invalid template spec: base: Invalid sandbox base version. Valid options: 'v1', 'v2'",
+            "When_a_direct_runtime_has_a_malformed_base_then_should_reject",
+            {"direct_runtime": TemplateSpec().from_base_image("V2").start("npm start")},
+            "invalid template spec: base: Not a valid sandbox base version",
         ),
         (
             "When_a_direct_runtime_sets_a_base_then_should_point_to_from_base_image",

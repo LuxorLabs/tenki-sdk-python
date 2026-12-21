@@ -778,7 +778,7 @@ from luxor_ai import Client, TemplateSpec
 client = Client()
 
 spec = (
-    TemplateSpec()                     # defaults to base image "sandbox"; or .from_base_image(...) / .from_template(...) / .from_snapshot(...)
+    TemplateSpec()                     # the workspace's default base; or .from_base_image(...) / .from_template(...) / .from_snapshot(...)
     .with_git_context("https://github.com/acme/node-api", "main")
     .run("npm ci", name="Install dependencies")
     .runtime_env({"NODE_ENV": "production"})
@@ -798,7 +798,7 @@ build = client.templates.build(
 sb = client.create(image=build.image, wait_for_runtime=True)
 ```
 
-`.from_base_image("v2")` writes `specVersion: sandbox.template.v1` on the `sandbox-v2` image, whose account is `sandbox` in `/home/sandbox`. Leave `workdir` unset to get the base's default checkout directory for a Git context. For a child of a template or snapshot, set `.spec_version(...)` to the parent's spec version, such as `SPEC_VERSION_SANDBOX` for a v2 parent.
+Templates use the workspace's default base unless `.from_base_image(...)` is set: `TemplateSpec()` sends no `specVersion` and no base, and the server fills in both. `.from_base_image("v2")` asks for base v2; the server picks its image and spec version and decides which bases the workspace may use. Leave `workdir` unset to get the base's default checkout directory for a Git context. With `.from_base_image(...)`, leave `specVersion` unset. A child of a template or snapshot takes its parent's spec version.
 
 `wait_build(build_id)` reconnects to an existing build (ordered, deduplicated
 events). Local interruption (Ctrl-C or `cancel_event`) stops observation only;

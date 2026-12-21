@@ -9,13 +9,14 @@ from hypothesis import strategies as st
 
 from tenki_sandbox import Image, TemplateSpec, TemplateSpecValidationError
 from tenki_sandbox.models import Snapshot, Template
-from tenki_sandbox import BASE_IMAGE_V1, BASE_IMAGE_V2, SPEC_VERSION, SPEC_VERSION_LUXOR, SPEC_VERSION_SANDBOX
+from tenki_sandbox.template_spec import well_formed_base
+from tenki_sandbox import BASE_IMAGE_V1, BASE_IMAGE_V2, SPEC_VERSION_LUXOR, SPEC_VERSION_SANDBOX
 
 
-def test_default_spec_uses_sandbox_base():
+def test_template_spec():
     spec = TemplateSpec()
-    assert spec.to_dict() == {"specVersion": SPEC_VERSION, "base": {"image": "sandbox"}}
-    spec.validate()
+
+    assert (spec.to_dict(), _violations(spec)) == ({}, ())
 
 
 def test_spec_matches_canonical_filesystem_example():
@@ -59,8 +60,7 @@ def test_spec_matches_canonical_filesystem_example():
     )
     spec.validate()
     assert spec.to_dict() == {
-        "specVersion": "tenki.template.v1",
-        "base": {"image": "sandbox"},
+        "base": {"baseImageVersion": "v1"},
         "workdir": "/home/tenki/app",
         "context": {
             "source": {
@@ -190,7 +190,7 @@ def test_validate_spec_version_and_base(case):
     assert (spec.to_dict(), _violations(spec) == ()) == (json.loads(case["spec"]), case["valid"])
 
 
-_BASE_VIOLATION = "base: Invalid sandbox base version. Valid options: 'v1', 'v2'"
+_BASE_VIOLATION = "base: Not a valid sandbox base version"
 
 
 def _violations(spec):
@@ -205,44 +205,44 @@ def _violations(spec):
     ("name", "build", "want"),
     [
         (
-            "When_base_is_v1_then_should_build_the_v1_spec_on_sandbox",
-            lambda: TemplateSpec().from_base_image(BASE_IMAGE_V2).from_base_image(BASE_IMAGE_V1),
-            ({"specVersion": SPEC_VERSION, "base": {"image": "sandbox"}}, False),
-        ),
-        (
-            "When_base_is_v2_then_should_build_the_sandbox_spec_on_sandbox_v2",
+            "When_base_is_well_formed_then_should_set_only_the_trimmed_base_version",
             lambda: TemplateSpec().workdir("/srv/app").from_base_image(" v2 "),
-            ({"specVersion": SPEC_VERSION_SANDBOX, "base": {"image": "sandbox-v2"}, "workdir": "/srv/app"}, False),
+            ({"base": {"baseImageVersion": BASE_IMAGE_V2}, "workdir": "/srv/app"}, False),
         ),
         (
-            "When_base_is_unknown_then_should_keep_the_spec_and_mark_the_base_invalid",
+            "When_another_base_is_set_then_should_replace_it_and_keep_the_spec_version",
+            lambda: TemplateSpec().spec_version(SPEC_VERSION_SANDBOX).from_image("acme/app:latest").from_base_image(BASE_IMAGE_V2),
+            ({"specVersion": SPEC_VERSION_SANDBOX, "base": {"baseImageVersion": BASE_IMAGE_V2}}, False),
+        ),
+        (
+            "When_base_is_unknown_but_well_formed_then_should_leave_it_to_the_server",
             lambda: TemplateSpec().from_base_image("v3"),
-            ({"specVersion": SPEC_VERSION, "base": {"image": "sandbox"}}, True),
+            ({"base": {"baseImageVersion": "v3"}}, False),
+        ),
+        (
+            "When_base_is_malformed_then_should_keep_the_spec_and_mark_the_base_invalid",
+            lambda: TemplateSpec().from_base_image(BASE_IMAGE_V2).from_base_image("V2"),
+            ({"base": {"baseImageVersion": BASE_IMAGE_V2}}, True),
         ),
         (
             "When_base_is_blank_then_should_mark_the_base_invalid",
             lambda: TemplateSpec().from_base_image(" "),
-            ({"specVersion": SPEC_VERSION, "base": {"image": "sandbox"}}, True),
+            ({}, True),
         ),
         (
             "When_base_is_not_a_string_then_should_mark_the_base_invalid",
             lambda: TemplateSpec().from_base_image(None),
-            ({"specVersion": SPEC_VERSION, "base": {"image": "sandbox"}}, True),
+            ({}, True),
         ),
         (
-            "When_an_unknown_base_is_followed_by_a_blank_base_then_should_stay_invalid",
-            lambda: TemplateSpec().from_base_image("v3").from_base_image(""),
-            ({"specVersion": SPEC_VERSION, "base": {"image": "sandbox"}}, True),
+            "When_a_malformed_base_is_followed_by_a_blank_base_then_should_stay_invalid",
+            lambda: TemplateSpec().from_base_image("V2").from_base_image(""),
+            ({}, True),
         ),
         (
-            "When_an_unknown_base_is_followed_by_other_settings_then_should_stay_invalid",
-            lambda: TemplateSpec().from_base_image("v3").workdir("/srv/app"),
-            ({"specVersion": SPEC_VERSION, "base": {"image": "sandbox"}, "workdir": "/srv/app"}, True),
-        ),
-        (
-            "When_an_unknown_base_is_replaced_by_an_image_then_should_clear_the_mark",
-            lambda: TemplateSpec().from_base_image("v3").from_image("acme/app:latest"),
-            ({"specVersion": SPEC_VERSION, "base": {"image": "acme/app:latest"}}, False),
+            "When_a_malformed_base_is_followed_by_other_settings_then_should_stay_invalid",
+            lambda: TemplateSpec().from_base_image("V2").workdir("/srv/app"),
+            ({"workdir": "/srv/app"}, True),
         ),
     ],
 )
@@ -264,9 +264,9 @@ _PARENT_ID = "8d995c1c-8e24-4b3a-a8ab-a00316357385"
             {"specVersion": SPEC_VERSION_SANDBOX, "base": {"templateId": _PARENT_ID}},
         ),
         (
-            "When_the_default_spec_is_set_then_should_keep_the_v2_base",
-            lambda: TemplateSpec().from_base_image(BASE_IMAGE_V2).spec_version(SPEC_VERSION),
-            {"specVersion": SPEC_VERSION, "base": {"image": "sandbox-v2"}},
+            "When_a_version_is_set_on_a_base_then_should_keep_the_base",
+            lambda: TemplateSpec().from_base_image(BASE_IMAGE_V2).spec_version(SPEC_VERSION_SANDBOX),
+            {"specVersion": SPEC_VERSION_SANDBOX, "base": {"baseImageVersion": BASE_IMAGE_V2}},
         ),
     ],
 )
@@ -274,7 +274,7 @@ def test_spec_version(name, build, want):
     assert build().to_dict() == want
 
 
-def test_builder_emits_tenki_spec_version_and_leaves_workdir_to_server():
+def test_builder_leaves_spec_version_base_and_workdir_to_server():
     spec = (
         TemplateSpec()
         .with_git_context("https://github.com/acme/node-api", "main")
@@ -282,7 +282,8 @@ def test_builder_emits_tenki_spec_version_and_leaves_workdir_to_server():
         .start("npm start")
     )
     proto = spec.to_proto()
-    assert proto.spec_version == SPEC_VERSION
+    assert proto.spec_version == ""
+    assert not proto.HasField("base")
     assert proto.workdir == ""
     assert proto.context.checkout.dest == ""
     assert proto.steps[0].run.workdir == ""
@@ -439,7 +440,7 @@ def test_from_container_image_serializes_without_changing_from_image():
     )
     # Same document as the TypeScript and Go container image serialization tests.
     assert json.loads(spec.to_json()) == json.loads(
-        '{"specVersion":"tenki.template.v1","base":{"containerImage":{"ref":"ubuntu:24.04",'
+        '{"base":{"containerImage":{"ref":"ubuntu:24.04",'
         '"platform":"linux/amd64","user":"app","env":{"APP_MODE":"template"}}},'
         '"steps":[{"run":{"command":"apt-get update"}}]}'
     )
@@ -486,8 +487,19 @@ def test_start_from_image_runs_the_image_entrypoint_and_cmd():
 @pytest.mark.parametrize(
     ("name", "build", "want"),
     [
-        ("When_the_spec_is_the_default_then_should_pass", lambda: TemplateSpec(), ()),
-        ("When_base_is_unknown_then_should_report_a_base_violation", lambda: TemplateSpec().from_base_image("v3"), (_BASE_VIOLATION,)),
+        ("When_the_spec_sets_no_version_or_base_then_should_leave_them_to_the_server", lambda: TemplateSpec(), ()),
+        ("When_base_is_well_formed_then_should_leave_it_to_the_server", lambda: TemplateSpec().from_base_image("v3"), ()),
+        ("When_base_is_malformed_then_should_report_a_base_violation", lambda: TemplateSpec().from_base_image("V2"), (_BASE_VIOLATION,)),
+        (
+            "When_a_loaded_base_version_is_malformed_then_should_report_it",
+            lambda: TemplateSpec.from_dict({"base": {"baseImageVersion": "V2"}}),
+            ("base.baseImageVersion: Not a valid sandbox base version",),
+        ),
+        (
+            "When_the_base_has_no_source_then_should_require_one",
+            lambda: TemplateSpec.from_dict({"base": {}}),
+            ("base: exactly one base source is required",),
+        ),
         (
             "When_copy_timeout_and_package_rules_break_then_should_collect_every_violation",
             lambda: TemplateSpec().copy("../escape", "relative/dest").run("npm ci", timeout=99999999).apt("-bad-flag"),
@@ -565,7 +577,7 @@ def test_from_json_errors(name, payload, want):
             (
                 {"specVersion": SPEC_VERSION_LUXOR, "base": {"image": "sandbox"}},
                 (),
-                {"specVersion": SPEC_VERSION_SANDBOX, "base": {"image": "sandbox-v2"}},
+                {"base": {"baseImageVersion": BASE_IMAGE_V2}},
             ),
         ),
         (
@@ -574,7 +586,7 @@ def test_from_json_errors(name, payload, want):
             (
                 {"specVersion": "tenki.template.v2", "base": {"image": "sandbox"}},
                 (),
-                {"specVersion": SPEC_VERSION_SANDBOX, "base": {"image": "sandbox-v2"}},
+                {"base": {"baseImageVersion": BASE_IMAGE_V2}},
             ),
         ),
         (
@@ -583,7 +595,7 @@ def test_from_json_errors(name, payload, want):
             (
                 {"specVersion": SPEC_VERSION_SANDBOX, "base": {"image": "sandbox-v2"}},
                 (),
-                {"specVersion": SPEC_VERSION_SANDBOX, "base": {"image": "sandbox-v2"}},
+                {"base": {"baseImageVersion": BASE_IMAGE_V2}},
             ),
         ),
     ],
@@ -591,7 +603,7 @@ def test_from_json_errors(name, payload, want):
 def test_from_json(name, payload, want):
     spec = TemplateSpec.from_json(json.dumps(payload))
 
-    migrated = spec.from_base_image(BASE_IMAGE_V2)
+    migrated = spec.spec_version("").from_base_image(BASE_IMAGE_V2)
     assert (spec.to_dict(), _violations(spec), migrated.to_dict()) == want
 
 
@@ -601,17 +613,17 @@ def test_from_json(name, payload, want):
         (
             "When_an_image_is_set_then_should_use_it",
             lambda: TemplateSpec().from_image("acme/app:latest"),
-            ({"specVersion": SPEC_VERSION, "base": {"image": "acme/app:latest"}}, False),
+            ({"base": {"image": "acme/app:latest"}}, False),
         ),
         (
             "When_an_image_object_is_set_then_should_use_its_digest_ref",
             lambda: TemplateSpec().from_image(Image(ref="acme/node-api", digest_ref="acme/node-api@sha256:" + "a" * 64)),
-            ({"specVersion": SPEC_VERSION, "base": {"image": "acme/node-api@sha256:" + "a" * 64}}, False),
+            ({"base": {"image": "acme/node-api@sha256:" + "a" * 64}}, False),
         ),
         (
-            "When_an_unknown_base_is_replaced_by_an_image_then_should_clear_the_mark",
-            lambda: TemplateSpec().from_base_image("v3").from_image("acme/app:latest"),
-            ({"specVersion": SPEC_VERSION, "base": {"image": "acme/app:latest"}}, False),
+            "When_a_malformed_base_is_replaced_by_an_image_then_should_clear_the_mark",
+            lambda: TemplateSpec().from_base_image("V2").from_image("acme/app:latest"),
+            ({"base": {"image": "acme/app:latest"}}, False),
         ),
     ],
 )
@@ -631,17 +643,17 @@ _SNAPSHOT = Snapshot(id="0190a5a0-0000-7000-8000-000000000002", session_id="s", 
         (
             "When_a_parent_template_object_is_set_then_should_use_its_id",
             lambda: TemplateSpec().from_template(_TEMPLATE),
-            ({"specVersion": SPEC_VERSION, "base": {"templateId": _TEMPLATE.id}}, False),
+            ({"base": {"templateId": _TEMPLATE.id}}, False),
         ),
         (
             "When_a_parent_template_id_is_set_then_should_use_it",
             lambda: TemplateSpec().from_template(_TEMPLATE.id),
-            ({"specVersion": SPEC_VERSION, "base": {"templateId": _TEMPLATE.id}}, False),
+            ({"base": {"templateId": _TEMPLATE.id}}, False),
         ),
         (
-            "When_an_unknown_base_is_replaced_by_a_template_then_should_clear_the_mark",
-            lambda: TemplateSpec().from_base_image("v3").from_template(_TEMPLATE.id),
-            ({"specVersion": SPEC_VERSION, "base": {"templateId": _TEMPLATE.id}}, False),
+            "When_a_malformed_base_is_replaced_by_a_template_then_should_clear_the_mark",
+            lambda: TemplateSpec().from_base_image("V2").from_template(_TEMPLATE.id),
+            ({"base": {"templateId": _TEMPLATE.id}}, False),
         ),
     ],
 )
@@ -657,12 +669,12 @@ def test_from_template(name, build, want):
         (
             "When_a_parent_snapshot_object_is_set_then_should_use_its_id",
             lambda: TemplateSpec().from_snapshot(_SNAPSHOT),
-            ({"specVersion": SPEC_VERSION, "base": {"snapshotId": _SNAPSHOT.id}}, False),
+            ({"base": {"snapshotId": _SNAPSHOT.id}}, False),
         ),
         (
-            "When_an_unknown_base_is_replaced_by_a_snapshot_then_should_clear_the_mark",
-            lambda: TemplateSpec().from_base_image("v3").from_snapshot(_SNAPSHOT.id),
-            ({"specVersion": SPEC_VERSION, "base": {"snapshotId": _SNAPSHOT.id}}, False),
+            "When_a_malformed_base_is_replaced_by_a_snapshot_then_should_clear_the_mark",
+            lambda: TemplateSpec().from_base_image("V2").from_snapshot(_SNAPSHOT.id),
+            ({"base": {"snapshotId": _SNAPSHOT.id}}, False),
         ),
     ],
 )
@@ -681,13 +693,12 @@ _EVOLVE_BASE = TemplateSpec().from_image("acme/app:latest")
         (
             "When_a_spec_is_branched_then_should_leave_the_original_unchanged",
             lambda: (_EVOLVE_BASE.run("npm ci"), _EVOLVE_BASE)[1],
-            {"specVersion": SPEC_VERSION, "base": {"image": "acme/app:latest"}},
+            {"base": {"image": "acme/app:latest"}},
         ),
         (
             "When_a_branch_adds_a_step_then_should_carry_only_its_own_step",
             lambda: _EVOLVE_BASE.run("pip install -r requirements.txt"),
             {
-                "specVersion": SPEC_VERSION,
                 "base": {"image": "acme/app:latest"},
                 "steps": [{"run": {"command": "pip install -r requirements.txt"}}],
             },
@@ -698,12 +709,12 @@ def test_evolve(name, build, want):
     assert build().to_dict() == want
 
 
-@given(st.sampled_from([BASE_IMAGE_V1, BASE_IMAGE_V2]), st.from_regex(r"[ \t]{0,3}", fullmatch=True))
+@given(st.from_regex(r"[a-z0-9][a-z0-9._-]{0,31}", fullmatch=True), st.from_regex(r"[ \t]{0,3}", fullmatch=True))
 def test_from_base_image_properties_valid(base, padding):
     assert _violations(TemplateSpec().from_base_image(f"{padding}{base}{padding}")) == ()
 
 
-@given(st.text().filter(lambda base: base.strip() not in (BASE_IMAGE_V1, BASE_IMAGE_V2)))
+@given(st.text().filter(lambda base: not well_formed_base(base.strip())))
 def test_from_base_image_properties_invalid(base):
     marked = TemplateSpec().from_base_image(base)
 
@@ -722,7 +733,11 @@ def test_validate_spec_version_base_properties(version, image):
 @pytest.mark.parametrize(
     ("name", "build"),
     [
-        ("When_the_spec_keeps_the_default_base_then_should_return_the_runtime", lambda: TemplateSpec().start("npm start")),
+        ("When_the_spec_sets_no_base_then_should_return_the_runtime", lambda: TemplateSpec().start("npm start")),
+        (
+            "When_the_spec_keeps_the_old_default_base_then_should_return_the_runtime",
+            lambda: TemplateSpec().from_image("sandbox").start("npm start"),
+        ),
         (
             "When_the_spec_has_no_base_then_should_return_the_runtime",
             lambda: TemplateSpec.from_json('{"runtime": {"start": {"command": "npm start"}}}'),

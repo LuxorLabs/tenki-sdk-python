@@ -34,13 +34,12 @@ SPEC_VERSION_LUXOR = "luxor.template.v1"
 # Base image versions; the engine decides which ones a workspace may use.
 BASE_IMAGE_V1 = "v1"
 BASE_IMAGE_V2 = "v2"
-_BASES = (BASE_IMAGE_V1, BASE_IMAGE_V2)
-_BASE_MESSAGE = f"base: Invalid sandbox base version. Valid options: {BASE_IMAGE_V1!r}, {BASE_IMAGE_V2!r}"
 # The syntax of a base name; which names exist is the engine's call.
 _BASE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}")
+_BASE_NAME_VIOLATION = "Not a valid sandbox base version"
 
-_DEFAULT_BASE_IMAGE = "sandbox"
-_BASE_IMAGE_SANDBOX_V2 = "sandbox-v2"
+# The builder's default base before the server resolved it; direct runtime still accepts it.
+_OLD_DEFAULT_BASE_IMAGE = "sandbox"
 _DEFAULT_RUN_TIMEOUT = 1800
 _DEFAULT_STOP_GRACE = 30
 _DEFAULT_READY_TIMEOUT = 60
@@ -272,18 +271,16 @@ def well_formed_base(base: str) -> bool:
 class TemplateSpec:
     """Immutable local builder for the typed template build spec.
 
-    The default spec starts from the Luxor base image ``sandbox``. Local
+    Without a base the server uses the workspace's default base. Local
     ``validate()`` rejects obvious errors; the server remains authoritative
     and owns canonical hashing (no local ``hash()``).
     """
 
-    # _invalid_base records a from_base_image value that is neither v1 nor v2, for validate to report.
+    # _invalid_base records a malformed from_base_image value, for validate to report.
     __slots__ = ("_proto", "_local", "_invalid_base")
 
     def __init__(self) -> None:
-        proto = template_pb.TemplateBuildSpec(spec_version=SPEC_VERSION)
-        proto.base.image = _DEFAULT_BASE_IMAGE
-        self._proto = proto
+        self._proto = template_pb.TemplateBuildSpec()
         self._local: LocalContext | None = None
         self._invalid_base = False
 
@@ -316,22 +313,20 @@ class TemplateSpec:
     # Base selection (exactly one of image / template / snapshot)
 
     def from_base_image(self, base: str) -> "TemplateSpec":
-        """Build on ``"v1"`` (``sandbox``, SPEC_VERSION) or ``"v2"`` (``sandbox-v2``, SPEC_VERSION_SANDBOX)."""
+        """Build on a base such as ``"v2"``; the server picks its image and spec version and decides which bases exist."""
         requested = base.strip() if isinstance(base, str) else ""
-        if requested not in _BASES:
+        if not well_formed_base(requested):
             proto = template_pb.TemplateBuildSpec()
             proto.CopyFrom(self._proto)
             return TemplateSpec._wrap(proto, self._local, invalid_base=True)
-        v2 = requested == BASE_IMAGE_V2
 
         def mutate(p):
-            p.base.image = _BASE_IMAGE_SANDBOX_V2 if v2 else _DEFAULT_BASE_IMAGE
-            p.spec_version = SPEC_VERSION_SANDBOX if v2 else SPEC_VERSION
+            p.base.base_image_version = requested
 
         return self._with_base(mutate)
 
     def spec_version(self, version: str) -> "TemplateSpec":
-        """Set the spec version, such as SPEC_VERSION_SANDBOX for a child of a v2 template or snapshot."""
+        """Set the spec version; omit it with from_base_image, and the server picks it from the base or from the parent of a child."""
 
         def mutate(p):
             p.spec_version = version.strip()
@@ -960,9 +955,9 @@ class TemplateSpec:
     def _to_direct_runtime_proto(self):
         p = self.to_proto()
         if (
-            # A saved runtime spec may omit the base or keep the builder's default one; the launch base replaces either.
+            # A saved runtime spec may omit the base or keep the old default "sandbox"; the launch base replaces either.
             p.base.WhichOneof("source") not in (None, "image")
-            or (p.base.WhichOneof("source") == "image" and p.base.image != _DEFAULT_BASE_IMAGE)
+            or (p.base.WhichOneof("source") == "image" and p.base.image != _OLD_DEFAULT_BASE_IMAGE)
             or any(p.HasField(field) for field in ("context", "build", "resources"))
             or p.steps
         ):
@@ -971,10 +966,7 @@ class TemplateSpec:
                 "configure launch image, base (from_base_image) and resources on create"
             )
         filled = _with_defaults(p)
-        if filled.base.WhichOneof("source") is None:
-            filled.base.image = _DEFAULT_BASE_IMAGE
-        if not filled.spec_version.strip():
-            filled.spec_version = SPEC_VERSION
+        filled.ClearField("base")
         violations = _validate_spec(filled, self._invalid_base)
         if violations:
             raise TemplateSpecValidationError(violations)
@@ -1151,10 +1143,8 @@ def _check_path(
 
 def _validate_spec(p, invalid_base: bool) -> list[str]:
     out: list[str] = []
-    if not p.spec_version.strip():
-        out.append("specVersion: is required")
     if invalid_base:
-        out.append(_BASE_MESSAGE)
+        out.append(f"base: {_BASE_NAME_VIOLATION}")
 
     base = p.base.WhichOneof("source")
     if p.HasField("dockerfile"):
@@ -1165,9 +1155,8 @@ def _validate_spec(p, invalid_base: bool) -> list[str]:
         if p.context.source.HasField("git"):
             out.append("context.source.git: a Dockerfile reads an uploaded build context, not a Git context")
         _validate_dockerfile(out, p.dockerfile)
-    if base is None:
-        if not p.HasField("dockerfile"):
-            out.append("base: exactly one base source is required")
+    if base is None and p.HasField("base"):
+        out.append("base: exactly one base source is required")
     elif base == "image" and not p.base.image:
         out.append("base.image: is required")
     elif base == "container_image":
@@ -1178,6 +1167,8 @@ def _validate_spec(p, invalid_base: bool) -> list[str]:
         out.append("base.template_id: must be a UUID")
     elif base == "snapshot_id" and not _UUID_RE.match(p.base.snapshot_id):
         out.append("base.snapshot_id: must be a UUID")
+    elif base == "base_image_version" and not well_formed_base(p.base.base_image_version):
+        out.append(f"base.base_image_version: {_BASE_NAME_VIOLATION}")
 
     _check_path(out, p.workdir, "workdir", required=False)
     if p.user and not _valid_user(p.user):

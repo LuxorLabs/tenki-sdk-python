@@ -245,15 +245,25 @@
     { "message": "session is not ready", "error": "invalid_state" }
   ],
   "template_spec_versions": [
-    { "name": "When_version_and_base_are_omitted_then_should_reject", "spec": "{}", "valid": false },
+    { "name": "When_version_and_base_are_omitted_then_should_leave_them_to_the_server", "spec": "{}", "valid": true },
     {
-      "name": "When_the_base_is_omitted_then_should_reject",
+      "name": "When_the_base_is_omitted_then_should_leave_it_to_the_server",
       "spec": "{\"specVersion\":\"sandbox.template.v1\"}",
-      "valid": false
+      "valid": true
     },
     {
-      "name": "When_the_version_is_omitted_then_should_reject",
+      "name": "When_the_version_is_omitted_then_should_leave_it_to_the_server",
       "spec": "{\"base\":{\"image\":\"sandbox-v2\"}}",
+      "valid": true
+    },
+    {
+      "name": "When_the_base_version_is_well_formed_then_should_leave_it_to_the_server",
+      "spec": "{\"base\":{\"baseImageVersion\":\"v3\"}}",
+      "valid": true
+    },
+    {
+      "name": "When_the_base_version_is_malformed_then_should_reject",
+      "spec": "{\"base\":{\"baseImageVersion\":\"V2\"}}",
       "valid": false
     },
     {
