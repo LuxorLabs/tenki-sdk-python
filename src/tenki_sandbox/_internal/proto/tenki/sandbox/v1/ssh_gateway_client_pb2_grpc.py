@@ -38,7 +38,7 @@ class SSHGatewayClientServiceServicer(object):
     """
 
     def IssueSandboxSSHCert(self, request, context):
-        """Cert issuance — called by tenki CLI / SDK on every `tenki sandbox ssh`
+        """Cert issuance — called by the luxor CLI / SDK on every `luxor sandbox ssh`
         invocation. Returns a short-lived OpenSSH user cert signed by the active
         intermediate CA.
         """
@@ -47,7 +47,7 @@ class SSHGatewayClientServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def ListActiveSSHGateways(self, request, context):
-        """Active gateway endpoints — called by tenki CLI / SDK to learn DNS targets.
+        """Active gateway endpoints — called by the luxor CLI / SDK to learn DNS targets.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
