@@ -242,6 +242,7 @@ class GrpcSandboxRPC:
         "detach_storage_mount": "DetachStorageMount",
         "test_storage_connection": "TestStorageConnection",
         "get_storage_defaults": "GetStorageDefaults",
+        "get_base_image_defaults": "GetBaseImageDefaults",
         "save_storage_defaults": "SaveStorageDefaults",
         "create_snapshot": "CreateSnapshot",
         "fork_session": "ForkSession",

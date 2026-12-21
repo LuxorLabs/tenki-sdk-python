@@ -856,6 +856,41 @@ class TunnelTermination:
 
 
 @dataclass(frozen=True)
+class TemplateBaseImageDefaults:
+    """What a template that names no spec version and no base gets.
+
+    ``git_workdir`` is the default checkout directory of a template with a Git context.
+    """
+
+    base_image_version: str
+    base_image_id: str
+    spec_version: str
+    user: str
+    workdir: str
+    git_workdir: str
+
+
+@dataclass(frozen=True)
+class BaseImageDefaults:
+    """What a sandbox in a workspace gets when its request names no base.
+
+    ``base_image_version`` is ``"v1"`` or ``"v2"``; ``user`` and ``workdir`` are the
+    guest account and its home directory. ``available_base_image_versions`` is for
+    pickers; the server still decides. ``template`` is what a template that names no
+    base gets, which can differ from the sandbox base.
+    """
+
+    workspace_id: str
+    base_image_version: str
+    base_image_id: str
+    user: str
+    workdir: str
+    template: TemplateBaseImageDefaults
+    available_base_image_versions: tuple[str, ...] = ()
+    warnings: tuple[SandboxWarning, ...] = ()
+
+
+@dataclass(frozen=True)
 class WorkspaceUsageLimit:
     """One usage dimension for a workspace (e.g. concurrent vCPUs, storage).
 

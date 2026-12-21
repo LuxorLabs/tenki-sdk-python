@@ -6,7 +6,10 @@ from google.protobuf.json_format import MessageToDict
 
 from ._pb import pb, registry_pb, template_pb
 from ._time import datetime_from_proto
+from .warning import sandbox_warnings_from_proto
 from .models import (
+    BaseImageDefaults,
+    TemplateBaseImageDefaults,
     PublicEgressSpec,
     CIRunnerSize,
     CIRunnerSizes,
@@ -55,6 +58,28 @@ from .models import (
 from .template_spec import TemplateSpec
 
 _USAGE_UNITS = {1: "count", 2: "bytes"}  # SANDBOX_USAGE_UNIT_COUNT / _BYTES
+
+
+def base_image_defaults(response) -> BaseImageDefaults:
+    defaults = response.defaults
+    template = defaults.template
+    return BaseImageDefaults(
+        workspace_id=defaults.workspace_id,
+        base_image_version=defaults.base_image_version,
+        base_image_id=defaults.base_image_id,
+        user=defaults.user,
+        workdir=defaults.workdir,
+        template=TemplateBaseImageDefaults(
+            base_image_version=template.base_image_version,
+            base_image_id=template.base_image_id,
+            spec_version=template.spec_version,
+            user=template.user,
+            workdir=template.workdir,
+            git_workdir=template.git_workdir,
+        ),
+        available_base_image_versions=tuple(defaults.available_base_image_versions),
+        warnings=sandbox_warnings_from_proto(response.warnings),
+    )
 
 
 def workspace_usage_limit(proto) -> WorkspaceUsageLimit:

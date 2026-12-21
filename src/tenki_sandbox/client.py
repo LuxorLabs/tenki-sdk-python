@@ -19,6 +19,7 @@ from ._convert import (
     session_costs,
     session_metrics,
     workspace_usage_limit,
+    base_image_defaults,
 )
 from ._pagination import advance_page_token
 from ._pb import pb
@@ -51,6 +52,7 @@ from .injection_credentials import (
     safe_injection_error,
 )
 from .models import (
+    BaseImageDefaults,
     PublicEgressSpec,
     CIRunnerSizes,
     EgressHttpRule,
@@ -680,6 +682,14 @@ class Client:
         """Luxor CI runner sizes for the API key's workspace, within its job-size limits."""
         try:
             return ci_runner_sizes(self._rpc.list_ci_runner_sizes(pb.ListCIRunnerSizesRequest()))
+        except Exception as err:
+            raise map_rpc_error(err) from err
+
+    def get_base_image_defaults(self, *, workspace_id: str = "") -> BaseImageDefaults:
+        """The workspace's default base; an empty ``workspace_id`` uses the API key's workspace."""
+        req = pb.GetBaseImageDefaultsRequest(workspace_id=workspace_id.strip())
+        try:
+            return base_image_defaults(self._rpc.get_base_image_defaults(req))
         except Exception as err:
             raise map_rpc_error(err) from err
 

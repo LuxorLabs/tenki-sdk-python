@@ -155,6 +155,8 @@ from .models import (
     StorageMountSpec,
     StorageSecret,
     WorkspaceUsageLimit,
+    BaseImageDefaults,
+    TemplateBaseImageDefaults,
 )
 from .sandbox import Sandbox
 from .ssh import SSHConn
@@ -180,6 +182,8 @@ __all__ = [
     "ResilientHostPortTunnel",
     "TunnelTermination",
     "WorkspaceUsageLimit",
+    "BaseImageDefaults",
+    "TemplateBaseImageDefaults",
     "SandboxError",
     "MissingAuthTokenError",
     "InvalidAuthTokenError",

@@ -218,6 +218,11 @@ class SandboxServiceStub(object):
                 request_serializer=tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.GetStorageDefaultsRequest.SerializeToString,
                 response_deserializer=tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.GetStorageDefaultsResponse.FromString,
                 _registered_method=True)
+        self.GetBaseImageDefaults = channel.unary_unary(
+                '/tenki.sandbox.v1.SandboxService/GetBaseImageDefaults',
+                request_serializer=tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.GetBaseImageDefaultsRequest.SerializeToString,
+                response_deserializer=tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.GetBaseImageDefaultsResponse.FromString,
+                _registered_method=True)
         self.SaveStorageDefaults = channel.unary_unary(
                 '/tenki.sandbox.v1.SandboxService/SaveStorageDefaults',
                 request_serializer=tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.SaveStorageDefaultsRequest.SerializeToString,
@@ -859,6 +864,13 @@ class SandboxServiceServicer(object):
 
     def GetStorageDefaults(self, request, context):
         """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetBaseImageDefaults(self, request, context):
+        """The base a new sandbox or template in the workspace gets when the request names none.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -1556,6 +1568,11 @@ def add_SandboxServiceServicer_to_server(servicer, server):
                     servicer.GetStorageDefaults,
                     request_deserializer=tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.GetStorageDefaultsRequest.FromString,
                     response_serializer=tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.GetStorageDefaultsResponse.SerializeToString,
+            ),
+            'GetBaseImageDefaults': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetBaseImageDefaults,
+                    request_deserializer=tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.GetBaseImageDefaultsRequest.FromString,
+                    response_serializer=tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.GetBaseImageDefaultsResponse.SerializeToString,
             ),
             'SaveStorageDefaults': grpc.unary_unary_rpc_method_handler(
                     servicer.SaveStorageDefaults,
@@ -3015,6 +3032,33 @@ class SandboxService(object):
             '/tenki.sandbox.v1.SandboxService/GetStorageDefaults',
             tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.GetStorageDefaultsRequest.SerializeToString,
             tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.GetStorageDefaultsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetBaseImageDefaults(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.sandbox.v1.SandboxService/GetBaseImageDefaults',
+            tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.GetBaseImageDefaultsRequest.SerializeToString,
+            tenki_dot_sandbox_dot_v1_dot_sandbox__pb2.GetBaseImageDefaultsResponse.FromString,
             options,
             channel_credentials,
             insecure,

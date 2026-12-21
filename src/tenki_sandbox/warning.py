@@ -18,6 +18,8 @@ class SandboxWarningCode:
     MAX_DURATION_CAPPED = "MAX_DURATION_CAPPED"
     RESTORE_SECRETS_SKIPPED = "RESTORE_SECRETS_SKIPPED"
     RESTRICTED_NETWORK = "RESTRICTED_NETWORK"
+    # The sandbox booted base v1, which is deprecated.
+    BASE_IMAGE_V1_DEPRECATED = "BASE_IMAGE_V1_DEPRECATED"
     # Returned by template create, update and build calls.
     SPEC_VERSION_DEPRECATED = "SPEC_VERSION_DEPRECATED"
 
