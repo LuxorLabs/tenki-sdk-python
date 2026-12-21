@@ -227,5 +227,86 @@
       "limit": 7,
       "kept": 6
     }
+  ],
+  "failed_preconditions": [
+    {
+      "message": "base v2 is not available: no schedulable host advertises sandbox-v2",
+      "error": "base_image_unavailable"
+    },
+    {
+      "message": "invalid typed template spec: base v2 is not available: no schedulable host advertises sandbox-v2",
+      "error": "base_image_unavailable"
+    },
+    { "message": "base v2 is not available: no host advertises sandbox-v2", "error": "base_image_unavailable" },
+    {
+      "message": "invalid typed template spec: base v2 is not available: no host advertises sandbox-v2",
+      "error": "base_image_unavailable"
+    },
+    { "message": "session is not ready", "error": "invalid_state" }
+  ],
+  "template_spec_versions": [
+    { "name": "When_version_and_base_are_omitted_then_should_reject", "spec": "{}", "valid": false },
+    {
+      "name": "When_the_base_is_omitted_then_should_reject",
+      "spec": "{\"specVersion\":\"sandbox.template.v1\"}",
+      "valid": false
+    },
+    {
+      "name": "When_the_version_is_omitted_then_should_reject",
+      "spec": "{\"base\":{\"image\":\"sandbox-v2\"}}",
+      "valid": false
+    },
+    {
+      "name": "When_v1_spec_is_on_the_v1_base_then_should_accept",
+      "spec": "{\"specVersion\":\"tenki.template.v1\",\"base\":{\"image\":\"sandbox\"}}",
+      "valid": true
+    },
+    {
+      "name": "When_v2_spec_is_on_the_v2_base_then_should_accept",
+      "spec": "{\"specVersion\":\"sandbox.template.v1\",\"base\":{\"image\":\"sandbox-v2\"}}",
+      "valid": true
+    },
+    {
+      "name": "When_the_version_does_not_match_the_base_then_should_leave_it_to_the_server",
+      "spec": "{\"specVersion\":\"sandbox.template.v1\",\"base\":{\"image\":\"sandbox\"}}",
+      "valid": true
+    },
+    {
+      "name": "When_the_version_is_unknown_then_should_leave_it_to_the_server",
+      "spec": "{\"specVersion\":\"luxor.template.v1\",\"base\":{\"image\":\"sandbox\"}}",
+      "valid": true
+    },
+    {
+      "name": "When_the_base_is_a_base_image_version_then_should_accept",
+      "spec": "{\"specVersion\":\"sandbox.template.v1\",\"base\":{\"baseImageVersion\":\"v2\"}}",
+      "valid": true
+    },
+    {
+      "name": "When_the_base_is_a_container_image_then_should_accept",
+      "spec": "{\"specVersion\":\"sandbox.template.v1\",\"base\":{\"containerImage\":{\"ref\":\"docker.io/library/node:22\"}}}",
+      "valid": true
+    },
+    {
+      "name": "When_the_base_has_no_source_then_should_reject",
+      "spec": "{\"specVersion\":\"tenki.template.v1\",\"base\":{}}",
+      "valid": false
+    },
+    {
+      "name": "When_the_snapshot_base_is_not_a_uuid_then_should_reject",
+      "spec": "{\"base\":{\"snapshotId\":\"not-a-uuid\"}}",
+      "valid": false
+    }
+  ],
+  "create_bases": [
+    { "from_base_image": "v1", "valid": true },
+    { "from_base_image": "v2", "valid": true },
+    { "from_base_image": "v3", "valid": true },
+    { "from_base_image": "sandbox-v2", "valid": true },
+    { "from_base_image": " ", "valid": false },
+    { "from_base_image": "V2", "valid": false },
+    { "from_base_image": "v 2", "valid": false },
+    { "from_base_image": "-v2", "valid": false },
+    { "from_base_image": "v2345678901234567890123456789012", "valid": true },
+    { "from_base_image": "v23456789012345678901234567890123", "valid": false }
   ]
 }

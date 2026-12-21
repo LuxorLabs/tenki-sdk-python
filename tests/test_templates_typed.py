@@ -60,7 +60,7 @@ class AsyncFakeTemplatesRPC(FakeTemplatesRPC):
 def _spec():
     return (
         TemplateSpec()
-        .from_image("sandbox-v2")
+        .from_base_image("v2")
         .with_git_context("https://github.com/acme/node-api", "main")
         .run("npm ci", name="Install dependencies")
         .runtime_env({"NODE_ENV": "production"})

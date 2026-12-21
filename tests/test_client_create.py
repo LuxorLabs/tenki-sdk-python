@@ -4,6 +4,7 @@ import warnings
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from _parity import PARITY_VECTORS
 from _fakes import FakeClientRPCError as FakeRPCError
 from _fakes import FakeClientRPC as FakeRPC
 from _fakes import (
@@ -27,6 +28,7 @@ from tenki_sandbox import (
     SandboxWarningCode,
     SandboxWarningNotification,
     SessionTerminatedError,
+    TemplateSpec,
     WaitReadyFailedError,
 )
 from tenki_sandbox._convert import sandbox_info
@@ -471,6 +473,83 @@ def test_create_rejects_multiple_restore_sources():
             snapshot_id="snap-1",
             image="pub/polyglot:prod",
         )
+
+
+_FROM_BASE_IMAGE_CONFLICT = "from_base_image cannot be combined with image, container_image, snapshot_id, or from_template_spec"
+
+
+@pytest.mark.parametrize(
+    ("name", "kwargs", "want"),
+    [
+        ("When_base_is_omitted_then_should_leave_from_base_image_unset", {}, (False, "", "sandbox-v2")),
+        ("When_base_is_not_a_string_then_should_reject", {"from_base_image": 2}, "Not a valid sandbox base version"),
+        (
+            "When_base_has_surrounding_space_then_should_send_it_trimmed",
+            {"from_base_image": " v2 "},
+            (True, "v2", "sandbox-v2"),
+        ),
+        (
+            "When_base_is_combined_with_an_image_then_should_reject",
+            {"from_base_image": "v2", "image": "pub/polyglot:prod"},
+            _FROM_BASE_IMAGE_CONFLICT,
+        ),
+        (
+            "When_base_is_combined_with_a_snapshot_then_should_reject",
+            {"from_base_image": "v2", "snapshot_id": "snap-1"},
+            _FROM_BASE_IMAGE_CONFLICT,
+        ),
+        (
+            "When_a_direct_runtime_has_an_unknown_base_then_should_reject",
+            {"direct_runtime": TemplateSpec().from_base_image("v3").start("npm start")},
+            "invalid template spec: base: Invalid sandbox base version. Valid options: 'v1', 'v2'",
+        ),
+        (
+            "When_a_direct_runtime_sets_a_base_then_should_point_to_from_base_image",
+            {"from_base_image": "v2", "direct_runtime": TemplateSpec().from_base_image("v2").start("npm start")},
+            "direct_runtime accepts runtime settings only; configure launch image, base (from_base_image) and resources on create",
+        ),
+        (
+            "When_base_is_combined_with_a_template_spec_then_should_reject",
+            {"from_base_image": "v1", "from_template_spec": "8d995c1c-8e24-4b3a-a8ab-a00316357385"},
+            _FROM_BASE_IMAGE_CONFLICT,
+        ),
+    ]
+    + [
+        (
+            f"When_base_is_{case['from_base_image']}_then_should_{'send_it' if case['valid'] else 'reject'}",
+            {"from_base_image": case["from_base_image"]},
+            (True, case["from_base_image"], "sandbox-v2") if case["valid"] else "Not a valid sandbox base version",
+        )
+        for case in PARITY_VECTORS["create_bases"]
+    ],
+)
+def test_create_from_base_image(name, kwargs, want, monkeypatch):
+    rpc = FakeRPC()
+
+    def create_session(req):
+        rpc.requests["create_session"].append(req)
+        return pb.CreateSessionResponse(
+            session=pb.SandboxSession(
+                id="session-1",
+                state=pb.SESSION_STATE_RUNNING,
+                owner_type="SERVICE",
+                owner_id="self",
+                base_image_id="sandbox-v2",
+            )
+        )
+
+    monkeypatch.setattr(rpc, "create_session", create_session)
+    client = Client(rpc=rpc)
+
+    try:
+        sandbox = client.create(workspace_id="ws-1", wait=False, **kwargs)
+        req = rpc.requests["create_session"][-1]
+        got = (req.HasField("base_image_version"), req.base_image_version, sandbox.base_image_id)
+    except ValueError as err:
+        got = str(err)
+
+    assert got == want
+    assert len(rpc.requests["create_session"]) == (0 if isinstance(want, str) else 1)
 
 
 def test_create_from_template_spec_maps_setup_inputs():
@@ -931,3 +1010,23 @@ async def test_async_sandbox_create_closes_owned_client_when_create_fails(monkey
         await AsyncSandbox.create(wait=False)
 
     assert rpc.closed, "owned client leaked when create failed"
+
+
+@pytest.mark.parametrize(
+    ("name", "proto", "want"),
+    [
+        ("When_an_older_server_sends_no_base_then_should_map_an_empty_base", pb.SandboxSession(id="session-1"), ("", "", "")),
+        (
+            "When_the_server_returns_a_base_then_should_map_it",
+            pb.SandboxSession(id="session-1", base_image_id="sandbox-v2"),
+            ("sandbox-v2", "sandbox-v2", "sandbox-v2"),
+        ),
+    ],
+)
+def test_sandbox_info_base_image_id(name, proto, want):
+    info = sandbox_info(proto)
+
+    sandboxes = [object.__new__(cls) for cls in (Sandbox, AsyncSandbox)]
+    for sandbox in sandboxes:
+        sandbox._info = info
+    assert (info.base_image_id, *(sandbox.base_image_id for sandbox in sandboxes)) == want

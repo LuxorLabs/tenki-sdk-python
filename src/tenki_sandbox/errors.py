@@ -310,6 +310,10 @@ class TemplateBuildInProgressError(SandboxError):
     pass
 
 
+class BaseImageUnavailableError(InvalidStateError):
+    """No host offers the requested base image version yet; also an InvalidStateError, which older SDK versions raised here."""
+
+
 class _TemplateBuildWaitTimeout(TimeoutError):
     """Distinguishes local wait expiry from a timeout raised by an event handler."""
 
@@ -588,6 +592,60 @@ def _status_detail(err: Exception, message):
     return None
 
 
+_BASE_IMAGE_UNAVAILABLE_REASON = "BASE_IMAGE_UNAVAILABLE"
+
+
+def _error_info_reason(err: Exception) -> str:
+    """The reason of a google.rpc.ErrorInfo detail, or "" when the error carries none."""
+    for detail in _grpc_status_details(_grpc_error(err)):
+        if not detail.type_url.endswith("/google.rpc.ErrorInfo"):
+            continue
+        reason = _first_string_field(detail.value)
+        if reason is not None:
+            return reason
+    return ""
+
+
+def _read_varint(data: bytes, pos: int) -> tuple[int, int]:
+    value = shift = 0
+    while True:
+        if pos >= len(data) or shift > 63:
+            raise ValueError("truncated varint")
+        byte = data[pos]
+        pos += 1
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return value, pos
+        shift += 7
+
+
+def _first_string_field(data: bytes) -> str | None:
+    """Field 1 of a protobuf message as text, or None when it is absent or the bytes are malformed."""
+    pos = 0
+    try:
+        while pos < len(data):
+            key, pos = _read_varint(data, pos)
+            field, wire_type = key >> 3, key & 0x07
+            if wire_type == 0:
+                _, pos = _read_varint(data, pos)
+            elif wire_type == 1:
+                pos += 8
+            elif wire_type == 5:
+                pos += 4
+            elif wire_type == 2:
+                length, pos = _read_varint(data, pos)
+                if pos + length > len(data):
+                    return None
+                if field == 1:
+                    return data[pos : pos + length].decode("utf-8")
+                pos += length
+            else:
+                return None
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return None
+
+
 def _template_runtime_failure_detail(err: Exception):
     from ._pb import pb
 
@@ -776,10 +834,14 @@ def map_rpc_error(err: Exception) -> SandboxError:
             return CapacityUnavailableError(details)
         return QuotaExceededError(details)
     if code_name == "FAILED_PRECONDITION":
+        if _error_info_reason(err) == _BASE_IMAGE_UNAVAILABLE_REASON:
+            return BaseImageUnavailableError(details)
         if "disabled by luxor" in msg or "disabled by tenki" in msg:
             return StorageConnectionDisabledError(details)
         if "snapshot not yet durable" in msg:
             return SnapshotNotDurableError(details)
+        if "host advertises" in msg:  # engines that predate the BASE_IMAGE_UNAVAILABLE reason
+            return BaseImageUnavailableError(details)
         if "template build already in progress" in msg or "build in progress" in msg:
             return TemplateBuildInProgressError(details)
         if "terminated" in msg:

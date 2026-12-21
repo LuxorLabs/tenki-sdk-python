@@ -385,6 +385,8 @@ class SandboxInfo:
     network_restriction_reason: str = "UNSPECIFIED"
     guest_control_denied: bool = False
     zero_data_retention: bool = False
+    # Base image the rootfs descends from, such as "sandbox" or "sandbox-v2".
+    base_image_id: str = ""
 
 
 # Numeric durations use seconds, matching Python timeout and TTL APIs.

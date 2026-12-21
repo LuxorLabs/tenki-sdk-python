@@ -439,6 +439,7 @@ class AsyncSandbox:
         image: str | Image | None = None,
         container_image: str | CreateContainerImage | None = None,
         from_template_spec: str | Template | None = None,
+        from_base_image: str | None = None,
         direct_runtime: TemplateSpec | None = None,
         secret_files: list[RuntimeSecretFile] | None = None,
         secret_policies: list[str] | None = None,
@@ -505,6 +506,7 @@ class AsyncSandbox:
                 image=image,
                 container_image=container_image,
                 from_template_spec=from_template_spec,
+                from_base_image=from_base_image,
                 direct_runtime=direct_runtime,
                 secret_overrides=secret_overrides,
                 secret_files=secret_files,
@@ -559,6 +561,11 @@ class AsyncSandbox:
     @property
     def zero_data_retention(self) -> bool:
         return self._info.zero_data_retention
+
+    @property
+    def base_image_id(self) -> str:
+        """Base image the rootfs descends from, such as ``sandbox`` or ``sandbox-v2``."""
+        return self._info.base_image_id
 
     @property
     def has_runtime_secrets(self) -> bool:

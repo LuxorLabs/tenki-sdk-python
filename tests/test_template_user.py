@@ -25,8 +25,8 @@ def test_user_round_trips_through_json():
     spec = TemplateSpec.from_json(
         json.dumps(
             {
-                "specVersion": "luxor.template.v1",
-                "base": {"image": "sandbox"},
+                "specVersion": "sandbox.template.v1",
+                "base": {"image": "sandbox-v2"},
                 "user": "1000",
                 "steps": [{"run": {"command": "id", "user": "root"}}],
             }
@@ -55,7 +55,7 @@ def test_user_mirrors_the_proto_constraints():
     TemplateSpec().user("2147483647").validate()
     # A trailing newline from JSON input is not a valid account name.
     spec = TemplateSpec.from_json(
-        '{"specVersion": "luxor.template.v1", "base": {"image": "sandbox"}, "user": "user\\n"}'
+        '{"specVersion": "sandbox.template.v1", "base": {"image": "sandbox-v2"}, "user": "user\\n"}'
     )
     with pytest.raises(TemplateSpecValidationError):
         spec.validate()

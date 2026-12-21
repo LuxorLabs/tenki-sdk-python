@@ -36,6 +36,7 @@ from tenki_sandbox._pb import pb, template_pb
 from tenki_sandbox._transport import _ConnectError
 from tenki_sandbox.errors import (
     GitOperationFailedError,
+    BaseImageUnavailableError,
     InvalidStateError,
     RegistryCredentialNotFoundError,
     RegistryCredentialRoleUnavailableError,
@@ -193,32 +194,6 @@ def test_attach_cancelled_by_the_callers_own_detach_has_its_own_error():
         map_rpc_error(FakeRpcError("ABORTED", "read ECONNRESET")), StorageMountAttachCancelledError
     )
     assert tenki_sandbox.StorageMountAttachCancelledError is StorageMountAttachCancelledError
-
-
-def test_connection_disabled_by_tenki_has_its_own_error():
-    disabled = map_rpc_error(
-        FakeRpcError(
-            "FAILED_PRECONDITION", 'storage connection "Build cache" was disabled by Tenki; contact support'
-        )
-    )
-    assert isinstance(disabled, StorageConnectionDisabledError)
-    assert not isinstance(disabled, InvalidStateError)
-    assert isinstance(
-        map_rpc_error(
-            FakeRpcError(
-                "FAILED_PRECONDITION",
-                'storage connection "Build cache" was disabled by Luxor; contact support',
-            )
-        ),
-        StorageConnectionDisabledError,
-    )
-    assert tenki_sandbox.StorageConnectionDisabledError is StorageConnectionDisabledError
-
-
-def test_unconfigured_session_metrics_is_not_retryable():
-    mapped = map_rpc_error(FakeRpcError("FAILED_PRECONDITION", "sandbox session metrics are not configured"))
-    assert isinstance(mapped, InvalidStateError)
-    assert not getattr(mapped, "retryable", False)
 
 
 @pytest.mark.parametrize(
@@ -468,19 +443,6 @@ def test_volume_delete_raises_after_deadline(monkeypatch):
         ("RESOURCE_EXHAUSTED", "volume limit reached for workspace", "VolumeLimitExceededError"),
         ("RESOURCE_EXHAUSTED", "no capacity in region", "CapacityUnavailableError"),
         ("RESOURCE_EXHAUSTED", "workspace quota exceeded", "QuotaExceededError"),
-        ("FAILED_PRECONDITION", "snapshot not yet durable", "SnapshotNotDurableError"),
-        (
-            "FAILED_PRECONDITION",
-            "template build already in progress; session terminated",
-            "TemplateBuildInProgressError",
-        ),
-        (
-            "FAILED_PRECONDITION",
-            "git clone failed (exit_code=128); TLS session terminated Permission denied",
-            "SessionTerminatedError",
-        ),
-        ("FAILED_PRECONDITION", "ssh is not enabled for this sandbox", "SSHUnavailableError"),
-        ("FAILED_PRECONDITION", "sandbox is not ready", "InvalidStateError"),
         ("UNAVAILABLE", "ssh endpoint unavailable", "SSHUnavailableError"),
     ],
 )
@@ -571,6 +533,74 @@ def test_validate_create_resources_rejects_memory_below_floor():
 
     with pytest.raises(InvalidResourceConfigError, match="memory_mb must be between 256 and 524288"):
         tenki_sandbox.validate_create_resources(cpu_cores=1, memory_mb=128, disk_size_gb=None)
+
+
+_GIT_MESSAGE = (
+    "git clone failed (exit_code=128); check the repository, ref and access token: fatal: repository not found"
+)
+
+
+@pytest.mark.parametrize(
+    ("name", "message", "want", "want_retryable"),
+    [
+        (
+            "When_tenki_disabled_the_storage_connection_then_should_report_it_disabled",
+            'storage connection "Build cache" was disabled by Tenki; contact support',
+            StorageConnectionDisabledError,
+            False,
+        ),
+        (
+            "When_luxor_disabled_the_storage_connection_then_should_report_it_disabled",
+            'storage connection "Build cache" was disabled by Luxor; contact support',
+            StorageConnectionDisabledError,
+            False,
+        ),
+        ("When_the_snapshot_is_not_durable_then_should_report_it", "snapshot not yet durable", SnapshotNotDurableError, False),
+        (
+            "When_a_template_build_is_in_progress_before_termination_then_should_report_the_build",
+            "template build already in progress; session terminated",
+            tenki_sandbox.TemplateBuildInProgressError,
+            False,
+        ),
+        (
+            "When_a_session_terminates_during_git_then_should_report_termination",
+            "git clone failed (exit_code=128); TLS session terminated Permission denied",
+            tenki_sandbox.SessionTerminatedError,
+            True,
+        ),
+        ("When_git_fails_then_should_return_a_git_operation_error", _GIT_MESSAGE, GitOperationFailedError, False),
+        ("When_ssh_is_not_enabled_then_should_report_ssh_unavailable", "ssh is not enabled for this sandbox", tenki_sandbox.SSHUnavailableError, False),
+        ("When_the_sandbox_is_not_ready_then_should_report_invalid_state", "sandbox is not ready", InvalidStateError, False),
+        (
+            "When_session_metrics_are_not_configured_then_should_report_invalid_state",
+            "sandbox session metrics are not configured",
+            InvalidStateError,
+            False,
+        ),
+    ]
+    + [
+        (
+            f"When_the_server_says_{case['message']}_then_should_map_it",
+            case["message"],
+            {"base_image_unavailable": BaseImageUnavailableError, "invalid_state": InvalidStateError}[case["error"]],
+            False,
+        )
+        for case in PARITY_VECTORS["failed_preconditions"]
+    ],
+)
+def test_map_rpc_error_failed_precondition(name, message, want, want_retryable):
+    mapped = map_rpc_error(FakeRpcError("FAILED_PRECONDITION", message))
+
+    assert (type(mapped), str(mapped), getattr(mapped, "retryable", False), isinstance(mapped, InvalidStateError)) == (
+        want,
+        message,
+        want_retryable,
+        want in (InvalidStateError, BaseImageUnavailableError, SnapshotNotDurableError, tenki_sandbox.SSHUnavailableError),
+    )
+
+
+def test_storage_connection_disabled_error_is_exported():
+    assert tenki_sandbox.StorageConnectionDisabledError is StorageConnectionDisabledError
 
 
 @pytest.mark.parametrize("case", PARITY_VECTORS["reasons"])

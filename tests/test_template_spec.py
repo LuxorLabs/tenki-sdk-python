@@ -1,5 +1,6 @@
 
 import json
+import re
 
 import pytest
 from _parity import PARITY_VECTORS
@@ -7,58 +8,20 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from tenki_sandbox import Image, TemplateSpec, TemplateSpecValidationError
-from tenki_sandbox._pb import template_pb
 from tenki_sandbox.models import Snapshot, Template
-from tenki_sandbox.template_spec import SPEC_VERSION, SPEC_VERSION_LUXOR
+from tenki_sandbox import BASE_IMAGE_V1, BASE_IMAGE_V2, SPEC_VERSION, SPEC_VERSION_LUXOR, SPEC_VERSION_SANDBOX
 
 
 def test_default_spec_uses_sandbox_base():
     spec = TemplateSpec()
-    data = spec.to_dict()
-    assert data["specVersion"] == "tenki.template.v1"
-    assert data["base"] == {"image": "sandbox"}
+    assert spec.to_dict() == {"specVersion": SPEC_VERSION, "base": {"image": "sandbox"}}
     spec.validate()
-
-
-def test_builder_operations_return_new_values():
-    base = TemplateSpec().from_image("sandbox-v2")
-    with_step = base.run("npm ci")
-    other_branch = base.run("pip install -r requirements.txt")
-
-    assert "steps" not in base.to_dict()
-    assert len(with_step.to_dict()["steps"]) == 1
-    assert with_step.to_dict()["steps"][0]["run"]["command"] == "npm ci"
-    assert (
-        other_branch.to_dict()["steps"][0]["run"]["command"]
-        == "pip install -r requirements.txt"
-    )
-
-
-def test_base_selectors_accept_resource_objects():
-    template = Template(id="0190a5a0-0000-7000-8000-000000000001", workspace_id="w", name="n")
-    snapshot = Snapshot(
-        id="0190a5a0-0000-7000-8000-000000000002", session_id="s", state="READY"
-    )
-    image = Image(ref="acme/node-api", digest_ref="acme/node-api@sha256:" + "a" * 64)
-
-    assert TemplateSpec().from_template(template).to_dict()["base"] == {
-        "templateId": template.id
-    }
-    assert TemplateSpec().from_snapshot(snapshot).to_dict()["base"] == {
-        "snapshotId": snapshot.id
-    }
-    assert TemplateSpec().from_image(image).to_dict()["base"] == {
-        "image": image.digest_ref
-    }
-    assert TemplateSpec().from_template(template.id).to_dict()["base"] == {
-        "templateId": template.id
-    }
 
 
 def test_spec_matches_canonical_filesystem_example():
     spec = (
         TemplateSpec()
-        .from_image("sandbox")
+        .from_base_image(BASE_IMAGE_V1)
         .workdir("/home/tenki/app")
         .with_git_context(
             "https://github.com/acme/app",
@@ -220,41 +183,95 @@ def test_json_rejects_unknown_short_enum_value():
         )
 
 
-def test_from_json_rejects_unknown_fields_and_versions():
-    with pytest.raises(TemplateSpecValidationError):
-        TemplateSpec.from_json(
-            json.dumps(
-                {
-                    "specVersion": "tenki.template.v1",
-                    "base": {"image": "sandbox"},
-                    "bogus": True,
-                }
-            )
-        )
-    with pytest.raises(TemplateSpecValidationError) as err:
-        TemplateSpec.from_json(
-            json.dumps({"specVersion": "tenki.template.v2", "base": {"image": "sandbox"}})
-        )
-    assert "specVersion" in str(err.value)
+@pytest.mark.parametrize("case", PARITY_VECTORS["template_spec_versions"], ids=lambda case: case["name"])
+def test_validate_spec_version_and_base(case):
+    spec = TemplateSpec.from_json(case["spec"])
+
+    assert (spec.to_dict(), _violations(spec) == ()) == (json.loads(case["spec"]), case["valid"])
 
 
-@pytest.mark.parametrize("version", [SPEC_VERSION, SPEC_VERSION_LUXOR])
-def test_spec_accepts_both_spec_versions(version):
-    spec = TemplateSpec.from_json(
-        json.dumps({"specVersion": version, "base": {"image": "sandbox"}})
-    )
-    spec.validate()
-    assert spec.to_dict()["specVersion"] == version
+_BASE_VIOLATION = "base: Invalid sandbox base version. Valid options: 'v1', 'v2'"
 
 
-def test_validate_rejects_unknown_spec_version():
-    proto = template_pb.TemplateBuildSpec(spec_version="acme.template.v9")
-    proto.base.image = "sandbox"
-    with pytest.raises(TemplateSpecValidationError) as err:
-        TemplateSpec.from_proto(proto).validate()
-    assert err.value.violations == (
-        "specVersion: must be 'tenki.template.v1' or 'luxor.template.v1'",
-    )
+def _violations(spec):
+    try:
+        spec.validate()
+    except TemplateSpecValidationError as err:
+        return err.violations
+    return ()
+
+
+@pytest.mark.parametrize(
+    ("name", "build", "want"),
+    [
+        (
+            "When_base_is_v1_then_should_build_the_v1_spec_on_sandbox",
+            lambda: TemplateSpec().from_base_image(BASE_IMAGE_V2).from_base_image(BASE_IMAGE_V1),
+            ({"specVersion": SPEC_VERSION, "base": {"image": "sandbox"}}, False),
+        ),
+        (
+            "When_base_is_v2_then_should_build_the_sandbox_spec_on_sandbox_v2",
+            lambda: TemplateSpec().workdir("/srv/app").from_base_image(" v2 "),
+            ({"specVersion": SPEC_VERSION_SANDBOX, "base": {"image": "sandbox-v2"}, "workdir": "/srv/app"}, False),
+        ),
+        (
+            "When_base_is_unknown_then_should_keep_the_spec_and_mark_the_base_invalid",
+            lambda: TemplateSpec().from_base_image("v3"),
+            ({"specVersion": SPEC_VERSION, "base": {"image": "sandbox"}}, True),
+        ),
+        (
+            "When_base_is_blank_then_should_mark_the_base_invalid",
+            lambda: TemplateSpec().from_base_image(" "),
+            ({"specVersion": SPEC_VERSION, "base": {"image": "sandbox"}}, True),
+        ),
+        (
+            "When_base_is_not_a_string_then_should_mark_the_base_invalid",
+            lambda: TemplateSpec().from_base_image(None),
+            ({"specVersion": SPEC_VERSION, "base": {"image": "sandbox"}}, True),
+        ),
+        (
+            "When_an_unknown_base_is_followed_by_a_blank_base_then_should_stay_invalid",
+            lambda: TemplateSpec().from_base_image("v3").from_base_image(""),
+            ({"specVersion": SPEC_VERSION, "base": {"image": "sandbox"}}, True),
+        ),
+        (
+            "When_an_unknown_base_is_followed_by_other_settings_then_should_stay_invalid",
+            lambda: TemplateSpec().from_base_image("v3").workdir("/srv/app"),
+            ({"specVersion": SPEC_VERSION, "base": {"image": "sandbox"}, "workdir": "/srv/app"}, True),
+        ),
+        (
+            "When_an_unknown_base_is_replaced_by_an_image_then_should_clear_the_mark",
+            lambda: TemplateSpec().from_base_image("v3").from_image("acme/app:latest"),
+            ({"specVersion": SPEC_VERSION, "base": {"image": "acme/app:latest"}}, False),
+        ),
+    ],
+)
+def test_from_base_image(name, build, want):
+    spec = build()
+
+    assert (spec.to_dict(), _BASE_VIOLATION in _violations(spec)) == want
+
+
+_PARENT_ID = "8d995c1c-8e24-4b3a-a8ab-a00316357385"
+
+
+@pytest.mark.parametrize(
+    ("name", "build", "want"),
+    [
+        (
+            "When_a_v2_parent_template_sets_the_sandbox_spec_then_should_keep_the_parent",
+            lambda: TemplateSpec().from_template(_PARENT_ID).spec_version(" sandbox.template.v1 "),
+            {"specVersion": SPEC_VERSION_SANDBOX, "base": {"templateId": _PARENT_ID}},
+        ),
+        (
+            "When_the_default_spec_is_set_then_should_keep_the_v2_base",
+            lambda: TemplateSpec().from_base_image(BASE_IMAGE_V2).spec_version(SPEC_VERSION),
+            {"specVersion": SPEC_VERSION, "base": {"image": "sandbox-v2"}},
+        ),
+    ],
+)
+def test_spec_version(name, build, want):
+    assert build().to_dict() == want
 
 
 def test_builder_emits_tenki_spec_version_and_leaves_workdir_to_server():
@@ -271,48 +288,6 @@ def test_builder_emits_tenki_spec_version_and_leaves_workdir_to_server():
     assert proto.steps[0].run.workdir == ""
     assert proto.runtime.start.workdir == ""
     spec.validate()
-
-
-def test_from_json_rejects_duplicate_fields():
-    with pytest.raises(TemplateSpecValidationError, match="duplicate JSON field"):
-        TemplateSpec.from_json(
-            '{"specVersion":"tenki.template.v1","specVersion":"tenki.template.v1"}'
-        )
-
-
-@pytest.mark.parametrize("payload", ["[]", "null", "1", '"text"'])
-def test_from_json_rejects_non_object(payload):
-    with pytest.raises(TemplateSpecValidationError, match="must be an object"):
-        TemplateSpec.from_json(payload)
-
-
-def test_validate_aggregates_violations():
-    spec = (
-        TemplateSpec()
-        .copy("../escape", "relative/dest")
-        .run("npm ci", timeout=99999999)
-        .apt("-bad-flag")
-    )
-    with pytest.raises(TemplateSpecValidationError) as err:
-        spec.validate()
-    violations = err.value.violations
-    assert any("copy.src" in v for v in violations)
-    assert any("copy.dest" in v for v in violations)
-    assert any("timeoutSeconds" in v for v in violations)
-    assert any("packages[0]" in v for v in violations)
-    assert len(violations) >= 4
-
-
-def test_validate_rejects_command_argv_ambiguity_from_json():
-    payload = {
-        "specVersion": "tenki.template.v1",
-        "base": {"image": "sandbox"},
-        "steps": [{"run": {"command": "npm ci", "argv": ["npm", "ci"]}}],
-    }
-    spec = TemplateSpec.from_dict(payload)
-    with pytest.raises(TemplateSpecValidationError) as err:
-        spec.validate()
-    assert any("exactly one of command or argv" in v for v in err.value.violations)
 
 
 def test_memory_snapshot_mode_requires_build_runtime_and_ready_when():
@@ -343,17 +318,6 @@ def test_memory_snapshot_mode_requires_build_runtime_and_ready_when():
     runtime = memory.to_dict()["runtime"]
     assert runtime["snapshotMode"] == "memory"
     assert runtime["readyWhen"]["timeoutSeconds"] == 60
-
-
-def test_ready_when_rejects_non_localhost_http():
-    spec = TemplateSpec().start(
-        "npm start",
-        run_at="build",
-        ready_when=[{"http": "http://example.com/health"}],
-    )
-    with pytest.raises(TemplateSpecValidationError) as err:
-        spec.validate()
-    assert any("localhost" in v for v in err.value.violations)
 
 
 def test_ready_when_mapping_kwargs_override_without_mutation():
@@ -392,13 +356,6 @@ def test_process_compose_runtime():
     escape = TemplateSpec().process_compose("../evil.yaml")
     with pytest.raises(TemplateSpecValidationError):
         escape.validate()
-
-
-def test_resources_bounds():
-    bad = TemplateSpec().resources(cpu_cores=129, memory_mb=513, disk_size_gb=2)
-    with pytest.raises(TemplateSpecValidationError) as err:
-        bad.validate()
-    assert len(err.value.violations) >= 3
 
 
 def test_env_merging_is_immutable_and_additive():
@@ -524,3 +481,264 @@ def test_start_from_image_runs_the_image_entrypoint_and_cmd():
     with pytest.raises(TemplateSpecValidationError) as err:
         mixed.validate()
     assert "runtime.start: from_image cannot be combined with command or argv" in err.value.violations
+
+
+@pytest.mark.parametrize(
+    ("name", "build", "want"),
+    [
+        ("When_the_spec_is_the_default_then_should_pass", lambda: TemplateSpec(), ()),
+        ("When_base_is_unknown_then_should_report_a_base_violation", lambda: TemplateSpec().from_base_image("v3"), (_BASE_VIOLATION,)),
+        (
+            "When_copy_timeout_and_package_rules_break_then_should_collect_every_violation",
+            lambda: TemplateSpec().copy("../escape", "relative/dest").run("npm ci", timeout=99999999).apt("-bad-flag"),
+            (
+                "steps[0].copy.src: must be context-relative and cannot traverse above context",
+                "steps[0].copy.dest: must be an absolute path",
+                "steps[1].run.timeoutSeconds: must be at most 86400",
+                "steps[2].apt.packages[0]: invalid package name '-bad-flag'",
+            ),
+        ),
+        (
+            "When_a_run_step_sets_both_command_and_argv_then_should_reject_it",
+            lambda: TemplateSpec.from_dict(
+                {
+                    "specVersion": "tenki.template.v1",
+                    "base": {"image": "sandbox"},
+                    "steps": [{"run": {"command": "npm ci", "argv": ["npm", "ci"]}}],
+                }
+            ),
+            ("steps[0].run: exactly one of command or argv is required",),
+        ),
+        (
+            "When_an_http_check_targets_another_host_then_should_require_localhost",
+            lambda: TemplateSpec().start("npm start", run_at="build", ready_when=[{"http": "http://example.com/health"}]),
+            ("runtime.readyWhen.checks[0].http.url: must be a localhost http(s) URL",),
+        ),
+        (
+            "When_resources_exceed_their_bounds_then_should_report_each",
+            lambda: TemplateSpec().resources(cpu_cores=129, memory_mb=513, disk_size_gb=2),
+            (
+                "resources.cpuCores: must be between 0 and 128",
+                "resources.memoryMb: must be aligned to 2 MiB",
+                "resources.diskSizeGb: must be 0 or between 5 and 100",
+            ),
+        ),
+    ],
+)
+def test_validate(name, build, want):
+    assert _violations(build()) == want
+
+
+@pytest.mark.parametrize(
+    ("name", "payload", "want"),
+    [
+        (
+            "When_the_json_has_an_unknown_field_then_should_reject_it",
+            json.dumps({"specVersion": "tenki.template.v1", "base": {"image": "sandbox"}, "bogus": True}),
+            (r".*no field named \"bogus\".*",),
+        ),
+        (
+            "When_the_json_repeats_a_field_then_should_reject_it",
+            '{"specVersion":"tenki.template.v1","specVersion":"tenki.template.v1"}',
+            (re.escape("duplicate JSON field 'specVersion'"),),
+        ),
+        ("When_the_json_is_a_list_then_should_require_an_object", "[]", (re.escape("template spec JSON must be an object"),)),
+        ("When_the_json_is_null_then_should_require_an_object", "null", (re.escape("template spec JSON must be an object"),)),
+        ("When_the_json_is_a_number_then_should_require_an_object", "1", (re.escape("template spec JSON must be an object"),)),
+        ("When_the_json_is_a_string_then_should_require_an_object", '"text"', (re.escape("template spec JSON must be an object"),)),
+    ],
+)
+def test_from_json_errors(name, payload, want):
+    with pytest.raises(TemplateSpecValidationError) as err:
+        TemplateSpec.from_json(payload)
+
+    assert len(err.value.violations) == len(want)
+    assert all(re.fullmatch(pattern, violation, re.S) for pattern, violation in zip(want, err.value.violations))
+
+
+@pytest.mark.parametrize(
+    ("name", "payload", "want"),
+    [
+        (
+            "When_the_json_uses_the_removed_luxor_version_then_should_leave_it_to_the_server",
+            {"specVersion": SPEC_VERSION_LUXOR, "base": {"image": "sandbox"}},
+            (
+                {"specVersion": SPEC_VERSION_LUXOR, "base": {"image": "sandbox"}},
+                (),
+                {"specVersion": SPEC_VERSION_SANDBOX, "base": {"image": "sandbox-v2"}},
+            ),
+        ),
+        (
+            "When_the_json_spec_version_is_unknown_then_should_leave_it_to_the_server",
+            {"specVersion": "tenki.template.v2", "base": {"image": "sandbox"}},
+            (
+                {"specVersion": "tenki.template.v2", "base": {"image": "sandbox"}},
+                (),
+                {"specVersion": SPEC_VERSION_SANDBOX, "base": {"image": "sandbox-v2"}},
+            ),
+        ),
+        (
+            "When_the_json_uses_the_v2_spec_then_should_load_it",
+            {"specVersion": SPEC_VERSION_SANDBOX, "base": {"image": "sandbox-v2"}},
+            (
+                {"specVersion": SPEC_VERSION_SANDBOX, "base": {"image": "sandbox-v2"}},
+                (),
+                {"specVersion": SPEC_VERSION_SANDBOX, "base": {"image": "sandbox-v2"}},
+            ),
+        ),
+    ],
+)
+def test_from_json(name, payload, want):
+    spec = TemplateSpec.from_json(json.dumps(payload))
+
+    migrated = spec.from_base_image(BASE_IMAGE_V2)
+    assert (spec.to_dict(), _violations(spec), migrated.to_dict()) == want
+
+
+@pytest.mark.parametrize(
+    ("name", "build", "want"),
+    [
+        (
+            "When_an_image_is_set_then_should_use_it",
+            lambda: TemplateSpec().from_image("acme/app:latest"),
+            ({"specVersion": SPEC_VERSION, "base": {"image": "acme/app:latest"}}, False),
+        ),
+        (
+            "When_an_image_object_is_set_then_should_use_its_digest_ref",
+            lambda: TemplateSpec().from_image(Image(ref="acme/node-api", digest_ref="acme/node-api@sha256:" + "a" * 64)),
+            ({"specVersion": SPEC_VERSION, "base": {"image": "acme/node-api@sha256:" + "a" * 64}}, False),
+        ),
+        (
+            "When_an_unknown_base_is_replaced_by_an_image_then_should_clear_the_mark",
+            lambda: TemplateSpec().from_base_image("v3").from_image("acme/app:latest"),
+            ({"specVersion": SPEC_VERSION, "base": {"image": "acme/app:latest"}}, False),
+        ),
+    ],
+)
+def test_from_image(name, build, want):
+    spec = build()
+
+    assert (spec.to_dict(), _BASE_VIOLATION in _violations(spec)) == want
+
+
+_TEMPLATE = Template(id="0190a5a0-0000-7000-8000-000000000001", workspace_id="w", name="n")
+_SNAPSHOT = Snapshot(id="0190a5a0-0000-7000-8000-000000000002", session_id="s", state="READY")
+
+
+@pytest.mark.parametrize(
+    ("name", "build", "want"),
+    [
+        (
+            "When_a_parent_template_object_is_set_then_should_use_its_id",
+            lambda: TemplateSpec().from_template(_TEMPLATE),
+            ({"specVersion": SPEC_VERSION, "base": {"templateId": _TEMPLATE.id}}, False),
+        ),
+        (
+            "When_a_parent_template_id_is_set_then_should_use_it",
+            lambda: TemplateSpec().from_template(_TEMPLATE.id),
+            ({"specVersion": SPEC_VERSION, "base": {"templateId": _TEMPLATE.id}}, False),
+        ),
+        (
+            "When_an_unknown_base_is_replaced_by_a_template_then_should_clear_the_mark",
+            lambda: TemplateSpec().from_base_image("v3").from_template(_TEMPLATE.id),
+            ({"specVersion": SPEC_VERSION, "base": {"templateId": _TEMPLATE.id}}, False),
+        ),
+    ],
+)
+def test_from_template(name, build, want):
+    spec = build()
+
+    assert (spec.to_dict(), _BASE_VIOLATION in _violations(spec)) == want
+
+
+@pytest.mark.parametrize(
+    ("name", "build", "want"),
+    [
+        (
+            "When_a_parent_snapshot_object_is_set_then_should_use_its_id",
+            lambda: TemplateSpec().from_snapshot(_SNAPSHOT),
+            ({"specVersion": SPEC_VERSION, "base": {"snapshotId": _SNAPSHOT.id}}, False),
+        ),
+        (
+            "When_an_unknown_base_is_replaced_by_a_snapshot_then_should_clear_the_mark",
+            lambda: TemplateSpec().from_base_image("v3").from_snapshot(_SNAPSHOT.id),
+            ({"specVersion": SPEC_VERSION, "base": {"snapshotId": _SNAPSHOT.id}}, False),
+        ),
+    ],
+)
+def test_from_snapshot(name, build, want):
+    spec = build()
+
+    assert (spec.to_dict(), _BASE_VIOLATION in _violations(spec)) == want
+
+
+_EVOLVE_BASE = TemplateSpec().from_image("acme/app:latest")
+
+
+@pytest.mark.parametrize(
+    ("name", "build", "want"),
+    [
+        (
+            "When_a_spec_is_branched_then_should_leave_the_original_unchanged",
+            lambda: (_EVOLVE_BASE.run("npm ci"), _EVOLVE_BASE)[1],
+            {"specVersion": SPEC_VERSION, "base": {"image": "acme/app:latest"}},
+        ),
+        (
+            "When_a_branch_adds_a_step_then_should_carry_only_its_own_step",
+            lambda: _EVOLVE_BASE.run("pip install -r requirements.txt"),
+            {
+                "specVersion": SPEC_VERSION,
+                "base": {"image": "acme/app:latest"},
+                "steps": [{"run": {"command": "pip install -r requirements.txt"}}],
+            },
+        ),
+    ],
+)
+def test_evolve(name, build, want):
+    assert build().to_dict() == want
+
+
+@given(st.sampled_from([BASE_IMAGE_V1, BASE_IMAGE_V2]), st.from_regex(r"[ \t]{0,3}", fullmatch=True))
+def test_from_base_image_properties_valid(base, padding):
+    assert _violations(TemplateSpec().from_base_image(f"{padding}{base}{padding}")) == ()
+
+
+@given(st.text().filter(lambda base: base.strip() not in (BASE_IMAGE_V1, BASE_IMAGE_V2)))
+def test_from_base_image_properties_invalid(base):
+    marked = TemplateSpec().from_base_image(base)
+
+    assert _violations(marked) == (_BASE_VIOLATION,)
+    assert _violations(marked.from_image("acme/app:latest")) == ()
+
+
+@given(
+    st.from_regex(r"[a-z][a-z0-9.]{0,15}\.v[0-9]", fullmatch=True),
+    st.from_regex(r"[a-z0-9-]{1,10}(/[a-z0-9-]{1,10})?(:[a-z0-9.]{1,5})?", fullmatch=True),
+)
+def test_validate_spec_version_base_properties(version, image):
+    assert _violations(TemplateSpec().from_image(image).spec_version(version)) == ()
+
+
+@pytest.mark.parametrize(
+    ("name", "build"),
+    [
+        ("When_the_spec_keeps_the_default_base_then_should_return_the_runtime", lambda: TemplateSpec().start("npm start")),
+        (
+            "When_the_spec_has_no_base_then_should_return_the_runtime",
+            lambda: TemplateSpec.from_json('{"runtime": {"start": {"command": "npm start"}}}'),
+        ),
+        (
+            "When_the_base_has_no_source_then_should_return_the_runtime",
+            lambda: TemplateSpec.from_json('{"base": {}, "runtime": {"start": {"command": "npm start"}}}'),
+        ),
+    ],
+)
+def test_to_direct_runtime_proto(name, build):
+    runtime = build()._to_direct_runtime_proto()
+
+    assert (runtime.WhichOneof("entrypoint"), runtime.start.command) == ("start", "npm start")
+
+
+def test_to_direct_runtime_proto_errors():
+    with pytest.raises(ValueError, match=r"runtime settings only; configure launch image, base \(from_base_image\)"):
+        TemplateSpec().from_base_image(BASE_IMAGE_V2).start("npm start")._to_direct_runtime_proto()
