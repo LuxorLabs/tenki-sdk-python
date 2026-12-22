@@ -45,6 +45,16 @@ class WorkspaceVariablesServiceStub(object):
                 request_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.StartVariableImportRequest.SerializeToString,
                 response_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.StartVariableImportResponse.FromString,
                 _registered_method=True)
+        self.ConfirmVariableImportPush = channel.unary_unary(
+                '/tenki.cloud.workspace.v1beta1.WorkspaceVariablesService/ConfirmVariableImportPush',
+                request_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.ConfirmVariableImportPushRequest.SerializeToString,
+                response_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.ConfirmVariableImportPushResponse.FromString,
+                _registered_method=True)
+        self.CloseVariableImport = channel.unary_unary(
+                '/tenki.cloud.workspace.v1beta1.WorkspaceVariablesService/CloseVariableImport',
+                request_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.CloseVariableImportRequest.SerializeToString,
+                response_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.CloseVariableImportResponse.FromString,
+                _registered_method=True)
         self.GetVariableImport = channel.unary_unary(
                 '/tenki.cloud.workspace.v1beta1.WorkspaceVariablesService/GetVariableImport',
                 request_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.GetVariableImportRequest.SerializeToString,
@@ -87,7 +97,23 @@ class WorkspaceVariablesServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def StartVariableImport(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Registers an import whose temporary branch holds a workflow that sends the repository's variables back to Luxor.
+        Luxor pushes the branch unless the client pushes it (client_push).
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ConfirmVariableImportPush(self, request, context):
+        """Reports that the client pushed the import's commit; Luxor accepts the workflow's variables only after it.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CloseVariableImport(self, request, context):
+        """Records how the client left the branch; a pending import is canceled.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -130,6 +156,16 @@ def add_WorkspaceVariablesServiceServicer_to_server(servicer, server):
                     servicer.StartVariableImport,
                     request_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.StartVariableImportRequest.FromString,
                     response_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.StartVariableImportResponse.SerializeToString,
+            ),
+            'ConfirmVariableImportPush': grpc.unary_unary_rpc_method_handler(
+                    servicer.ConfirmVariableImportPush,
+                    request_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.ConfirmVariableImportPushRequest.FromString,
+                    response_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.ConfirmVariableImportPushResponse.SerializeToString,
+            ),
+            'CloseVariableImport': grpc.unary_unary_rpc_method_handler(
+                    servicer.CloseVariableImport,
+                    request_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.CloseVariableImportRequest.FromString,
+                    response_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.CloseVariableImportResponse.SerializeToString,
             ),
             'GetVariableImport': grpc.unary_unary_rpc_method_handler(
                     servicer.GetVariableImport,
@@ -300,6 +336,60 @@ class WorkspaceVariablesService(object):
             '/tenki.cloud.workspace.v1beta1.WorkspaceVariablesService/StartVariableImport',
             tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.StartVariableImportRequest.SerializeToString,
             tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.StartVariableImportResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ConfirmVariableImportPush(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.cloud.workspace.v1beta1.WorkspaceVariablesService/ConfirmVariableImportPush',
+            tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.ConfirmVariableImportPushRequest.SerializeToString,
+            tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.ConfirmVariableImportPushResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CloseVariableImport(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.cloud.workspace.v1beta1.WorkspaceVariablesService/CloseVariableImport',
+            tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.CloseVariableImportRequest.SerializeToString,
+            tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_variables__pb2.CloseVariableImportResponse.FromString,
             options,
             channel_credentials,
             insecure,

@@ -69,6 +69,16 @@ class WorkspaceSecretsServiceStub(object):
                 request_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.StartSecretImportRequest.SerializeToString,
                 response_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.StartSecretImportResponse.FromString,
                 _registered_method=True)
+        self.ConfirmSecretImportPush = channel.unary_unary(
+                '/tenki.cloud.workspace.v1beta1.WorkspaceSecretsService/ConfirmSecretImportPush',
+                request_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.ConfirmSecretImportPushRequest.SerializeToString,
+                response_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.ConfirmSecretImportPushResponse.FromString,
+                _registered_method=True)
+        self.CloseSecretImport = channel.unary_unary(
+                '/tenki.cloud.workspace.v1beta1.WorkspaceSecretsService/CloseSecretImport',
+                request_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.CloseSecretImportRequest.SerializeToString,
+                response_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.CloseSecretImportResponse.FromString,
+                _registered_method=True)
         self.GetSecretImport = channel.unary_unary(
                 '/tenki.cloud.workspace.v1beta1.WorkspaceSecretsService/GetSecretImport',
                 request_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.GetSecretImportRequest.SerializeToString,
@@ -155,7 +165,22 @@ class WorkspaceSecretsServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def StartSecretImport(self, request, context):
-        """Pushes a temporary branch whose workflow sends the repository's secrets back to Luxor.
+        """Registers an import whose temporary branch holds a workflow that sends the repository's secrets back to Luxor.
+        Luxor pushes the branch unless the client pushes it (client_push).
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ConfirmSecretImportPush(self, request, context):
+        """Reports that the client pushed the import's commit; Luxor accepts the workflow's secrets only after it.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CloseSecretImport(self, request, context):
+        """Records how the client left the branch; a pending import is canceled.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -242,6 +267,16 @@ def add_WorkspaceSecretsServiceServicer_to_server(servicer, server):
                     servicer.StartSecretImport,
                     request_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.StartSecretImportRequest.FromString,
                     response_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.StartSecretImportResponse.SerializeToString,
+            ),
+            'ConfirmSecretImportPush': grpc.unary_unary_rpc_method_handler(
+                    servicer.ConfirmSecretImportPush,
+                    request_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.ConfirmSecretImportPushRequest.FromString,
+                    response_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.ConfirmSecretImportPushResponse.SerializeToString,
+            ),
+            'CloseSecretImport': grpc.unary_unary_rpc_method_handler(
+                    servicer.CloseSecretImport,
+                    request_deserializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.CloseSecretImportRequest.FromString,
+                    response_serializer=tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.CloseSecretImportResponse.SerializeToString,
             ),
             'GetSecretImport': grpc.unary_unary_rpc_method_handler(
                     servicer.GetSecretImport,
@@ -561,6 +596,60 @@ class WorkspaceSecretsService(object):
             '/tenki.cloud.workspace.v1beta1.WorkspaceSecretsService/StartSecretImport',
             tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.StartSecretImportRequest.SerializeToString,
             tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.StartSecretImportResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ConfirmSecretImportPush(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.cloud.workspace.v1beta1.WorkspaceSecretsService/ConfirmSecretImportPush',
+            tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.ConfirmSecretImportPushRequest.SerializeToString,
+            tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.ConfirmSecretImportPushResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CloseSecretImport(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tenki.cloud.workspace.v1beta1.WorkspaceSecretsService/CloseSecretImport',
+            tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.CloseSecretImportRequest.SerializeToString,
+            tenki_dot_cloud_dot_workspace_dot_v1beta1_dot_secrets__pb2.CloseSecretImportResponse.FromString,
             options,
             channel_credentials,
             insecure,
