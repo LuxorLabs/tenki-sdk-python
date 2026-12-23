@@ -161,7 +161,7 @@ class FakeControlRPC:
     async def list_ci_runner_sizes(self, req):
         self._record("list_ci_runner_sizes", req)
         resp = pb.ListCIRunnerSizesResponse(default_runs_on_label="tenki-small-2c-4g")
-        resp.sizes.append(pb.CIRunnerSize(runs_on_label="tenki-small-2c-4g", cpu=2, memory=4))
+        resp.sizes.append(pb.CIRunnerSize(runs_on_label="tenki-small-2c-4g", cpu=2, memory=4, usd_per_minute="0.004"))
         return resp
 
     async def build_template(self, req):
@@ -380,7 +380,7 @@ class FakeCiRunnerSizesRPC:
     def list_ci_runner_sizes(self, req):
         self.request = req
         resp = pb.ListCIRunnerSizesResponse(default_runs_on_label="tenki-small-2c-4g")
-        resp.sizes.append(pb.CIRunnerSize(runs_on_label="tenki-small-2c-4g", cpu=2, memory=4))
+        resp.sizes.append(pb.CIRunnerSize(runs_on_label="tenki-small-2c-4g", cpu=2, memory=4, usd_per_minute="0.004"))
         resp.sizes.append(pb.CIRunnerSize(runs_on_label="tenki-medium-4c-8g", cpu=4, memory=8))
         return resp
 

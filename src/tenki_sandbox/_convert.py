@@ -657,7 +657,12 @@ def identity(proto) -> Identity:
 def ci_runner_sizes(proto) -> CIRunnerSizes:
     return CIRunnerSizes(
         sizes=tuple(
-            CIRunnerSize(runs_on_label=size.runs_on_label, cpu=size.cpu, memory_gib=size.memory)
+            CIRunnerSize(
+                runs_on_label=size.runs_on_label,
+                cpu=size.cpu,
+                memory_gib=size.memory,
+                usd_per_minute=size.usd_per_minute,
+            )
             for size in proto.sizes
         ),
         default_runs_on_label=proto.default_runs_on_label,

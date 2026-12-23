@@ -592,6 +592,7 @@ class CIRunnerSize:
     runs_on_label: str
     cpu: int
     memory_gib: int
+    usd_per_minute: str = ""
 
 
 @dataclass(frozen=True)

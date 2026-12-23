@@ -688,7 +688,11 @@ class Client:
             raise map_rpc_error(err) from err
 
     def list_ci_runner_sizes(self) -> CIRunnerSizes:
-        """Luxor CI runner sizes for the API key's workspace, within its job-size limits."""
+        """List eligible Luxor CI sizes within the workspace's job limits.
+
+        Each size includes a decimal USD price per minute, or an empty string
+        when the workspace price is unavailable.
+        """
         try:
             return ci_runner_sizes(self._rpc.list_ci_runner_sizes(pb.ListCIRunnerSizesRequest()))
         except Exception as err:
