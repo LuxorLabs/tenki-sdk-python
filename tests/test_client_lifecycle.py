@@ -4,6 +4,7 @@ import asyncio
 import dataclasses
 import threading
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from _fakes import FakeClientRPC as FakeRPC
@@ -14,6 +15,7 @@ from _fakes import (
     _prime_data_plane,
     session,
 )
+from _fakes import FakeClock
 from _fakes import FakeRPCError as AsyncRPCError
 from _fakes import client_session as _session
 from _fakes import session as fake_session
@@ -280,6 +282,92 @@ def test_wait_paused_reaches_paused():
     sandbox.wait_paused(timeout=5)
 
     assert sandbox.state == "PAUSED"
+
+
+def _pause_poll_clock(monkeypatch, sdk):
+    clock = FakeClock()
+
+    async def sleep(seconds):
+        clock.sleep(seconds)
+
+    monkeypatch.setattr(sdk.module, "time", SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep))
+    if sdk.asynchronous:
+        monkeypatch.setattr(sdk.module.asyncio, "sleep", sleep)
+    return clock
+
+
+@pytest.mark.parametrize("cancellable", [False, True])
+async def test_wait_paused_notices_the_pause_within_one_short_poll(sdk, monkeypatch, cancellable):
+    rpc = sdk.control()
+    sandbox = await sdk.call(sdk.client(rpc=rpc).create, workspace_id="ws-1", wait=False)
+    clock = _pause_poll_clock(monkeypatch, sdk)
+    errors = ["NOT_FOUND", "UNAVAILABLE"]
+    paused_at = 1.35
+
+    def poll(req):
+        if errors:
+            raise (AsyncRPCError if sdk.asynchronous else FakeRPCError)(errors.pop(0))
+        state = pb.SESSION_STATE_PAUSED if clock.now >= paused_at else pb.SESSION_STATE_PAUSING
+        return pb.GetSessionResponse(session=session(state))
+
+    rpc.get_session = sdk.mock(side_effect=poll)
+    event = SimpleNamespace(is_set=lambda: False, wait=clock.sleep) if cancellable else None
+
+    await sdk.call(sandbox.wait_paused, timeout=60, cancel_event=event)
+
+    assert sandbox.state == "PAUSED"
+    assert set(clock.sleeps) == {0.1}
+    assert clock.now - paused_at <= 0.1 + 1e-9
+
+
+@pytest.mark.parametrize("cancellable", [False, True])
+async def test_wait_paused_sees_a_pause_that_lands_just_before_the_deadline(sdk, monkeypatch, cancellable):
+    rpc = sdk.control()
+    sandbox = await sdk.call(sdk.client(rpc=rpc).create, workspace_id="ws-1", wait=False)
+    clock = _pause_poll_clock(monkeypatch, sdk)
+    paused_at = 15.4
+
+    def poll(req):
+        state = pb.SESSION_STATE_PAUSED if clock.now >= paused_at else pb.SESSION_STATE_PAUSING
+        return pb.GetSessionResponse(session=session(state))
+
+    rpc.get_session = sdk.mock(side_effect=poll)
+    event = SimpleNamespace(is_set=lambda: False, wait=clock.sleep) if cancellable else None
+
+    await sdk.call(sandbox.wait_paused, timeout=15.75, cancel_event=event)
+
+    assert sandbox.state == "PAUSED"
+    assert clock.now <= 15.75 + 1e-9
+
+
+async def test_wait_paused_reports_a_cancel_set_during_the_last_sleep(sdk, monkeypatch):
+    rpc = sdk.control()
+    sandbox = await sdk.call(sdk.client(rpc=rpc).create, workspace_id="ws-1", wait=False)
+    clock = _pause_poll_clock(monkeypatch, sdk)
+    rpc.get_session = sdk.mock(
+        return_value=pb.GetSessionResponse(session=session(pb.SESSION_STATE_PAUSING))
+    )
+    # Reports set only once the clock has reached the deadline, as a cancel raised during the final sleep would.
+    event = SimpleNamespace(is_set=lambda: clock.now >= 15.75 - 1e-9, wait=lambda seconds: clock.sleep(seconds))
+
+    with pytest.raises(PauseWaitCancelledError):
+        await sdk.call(sandbox.wait_paused, timeout=15.75, cancel_event=event)
+
+
+async def test_wait_paused_bounds_polls_over_a_long_pause(sdk, monkeypatch):
+    rpc = sdk.control()
+    sandbox = await sdk.call(sdk.client(rpc=rpc).create, workspace_id="ws-1", wait=False)
+    _pause_poll_clock(monkeypatch, sdk)
+    rpc.get_session = sdk.mock(
+        return_value=pb.GetSessionResponse(session=session(pb.SESSION_STATE_PAUSING))
+    )
+
+    with pytest.raises(TimeoutError, match="to pause"):
+        await sdk.call(sandbox.wait_paused)
+
+    # 30 polls in the first 3s, 48 more up to 15s, then one per second through the deadline; float drift may add
+    # one per step.
+    assert 244 <= rpc.get_session.call_count <= 247
 
 
 def test_wait_paused_retries_not_found(monkeypatch):

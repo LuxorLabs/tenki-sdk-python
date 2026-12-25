@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Sequence
 
-from .. import _storage
+from .. import _storage, constants
 from .._convert import exposed_port, sandbox_info
 from .._pb import pb
 from .._time import duration, seconds
@@ -677,7 +677,7 @@ class AsyncSandbox:
         deadline = time.monotonic() + timeout if timeout > 0 else None
         started = time.monotonic()
         saw_pausing = False
-        while deadline is None or time.monotonic() < deadline:
+        while True:
             if cancel_event is not None and cancel_event.is_set():
                 raise PauseWaitCancelledError(
                     f"wait for sandbox {self.id} to pause cancelled locally"
@@ -699,7 +699,14 @@ class AsyncSandbox:
                     raise PauseFailedError(
                         f"pause failed: sandbox {self.id} reverted to {self.state}"
                     )
-            await asyncio.sleep(0.5)
+            delay = constants.snapshot_ready_poll_delay(time.monotonic() - started)
+            if deadline is not None:
+                # The last sleep ends at the deadline, so a pause that lands just before it is still seen.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                delay = min(delay, remaining)
+            await asyncio.sleep(delay)
         raise TimeoutError(f"timeout waiting for sandbox {self.id} to pause")
 
     async def wait_resumed(
