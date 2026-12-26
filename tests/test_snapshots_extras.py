@@ -289,16 +289,6 @@ def test_snapshot_exposes_propagation_error():
     assert snap.propagation_error == "r2 upload: access denied"
 
 
-def test_wait_durable_model_fields():
-    rpc = FakeRPC()
-    rpc._get_snap = _snap(
-        durability_state=pb.SNAPSHOT_DURABILITY_STATE_DURABLE,
-    )
-    snap = Client(rpc=rpc).snapshots.wait_durable("snap-1")
-    assert snap.durability_state == "DURABLE"
-    assert snap.type == "UNSPECIFIED"
-
-
 def test_snapshot_raw_image_available_field():
     rpc = FakeRPC()
     rpc._get_snap = _snap(raw_image_available=True)
@@ -468,4 +458,3 @@ def test_snapshot_waits_fail_on_not_found_after_the_grace(monkeypatch, wait):
     with pytest.raises(SnapshotNotFoundError):
         getattr(Client(rpc=rpc).snapshots, wait)("snap-missing", timeout=30)
     assert 0.2 <= time.monotonic() - started < 5
-

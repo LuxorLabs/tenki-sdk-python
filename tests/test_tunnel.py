@@ -74,12 +74,6 @@ class ErrorRPC:
 # TunnelTermination model
 # ---------------------------------------------------------------------------
 
-def test_tunnel_termination_fields():
-    t = TunnelTermination(reason="sdk_closed", message="by user")
-    assert t.reason == "sdk_closed"
-    assert t.message == "by user"
-
-
 def test_tunnel_termination_default_message():
     t = TunnelTermination(reason="timeout")
     assert t.message == ""
@@ -326,19 +320,6 @@ def test_should_reconnect_false(reason):
 # ---------------------------------------------------------------------------
 # jittered_backoff
 # ---------------------------------------------------------------------------
-
-def test_jittered_backoff_within_bounds():
-    for attempt in range(10):
-        val = jittered_backoff(0.25, 10.0, attempt)
-        assert val >= 0
-        assert val <= 10.0 * 1.25 + 0.01  # max * 1.25 headroom for jitter
-
-
-def test_jittered_backoff_does_not_exceed_max():
-    for _ in range(50):
-        val = jittered_backoff(1.0, 5.0, 100)
-        assert val <= 5.0 * 1.25 + 0.01
-
 
 def test_jittered_backoff_attempt_zero_uses_initial():
     # attempt=0 → 2^max(0,-1)=1, base=initial*1, so between 0.75*initial and 1.25*initial

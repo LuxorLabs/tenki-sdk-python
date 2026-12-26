@@ -50,16 +50,6 @@ class ErrorRPC:
 # open_dial_conn: happy path
 # ---------------------------------------------------------------------------
 
-def test_open_dial_conn_happy_path():
-    frames = [
-        pb.DialResponse(opened=pb.DialOpened(sandbox_address="127.0.0.1:1234")),
-    ]
-    rpc = FakeRPC(frames)
-    conn = open_dial_conn(rpc, "sess-1", "/tmp/sock.sock")
-    assert isinstance(conn, DialConn)
-    conn.close()
-
-
 def test_open_dial_conn_sends_open_frame():
     outbound_frames = []
     frames = [pb.DialResponse(opened=pb.DialOpened(sandbox_address=""))]

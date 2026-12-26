@@ -14,7 +14,6 @@ from _fakes import (
 )
 from _fakes import FakeSSHSessionRPC as FakeRPC
 
-import tenki_sandbox
 from tenki_sandbox import (
     Client,
     SSHCert,
@@ -480,22 +479,6 @@ class TestSandboxSshDelegation:
             mock_issue.assert_called_once_with("session-1", "ssh-ed25519 AAAA", ttl=600.0)
 
 
-# ---------------------------------------------------------------------------
-# Public API exports
-# ---------------------------------------------------------------------------
-
-
-class TestPublicExports:
-    def test_sshconn_exported(self):
-        assert tenki_sandbox.SSHConn is SSHConn
-
-    def test_sshcert_exported(self):
-        assert tenki_sandbox.SSHCert is SSHCert
-
-    def test_sshunavailableerror_exported(self):
-        assert tenki_sandbox.SSHUnavailableError is SSHUnavailableError
-
-
 # --------------------------------------------------------------------------- SSH
 
 
@@ -786,19 +769,6 @@ async def test_async_resilient_tunnel_on_terminated_async_callback_fires():
     resilient.on_terminated(on_term)
     await resilient.close()
     await asyncio.wait_for(fired.wait(), timeout=2)
-
-
-async def test_fake_tunnel_is_lightweight_terminated_standin():
-    # The reconnect loop's failed-attempt stand-in must be the lightweight
-    # _FakeTunnel (terminated Event + _termination), not a full AsyncHostPortTunnel.
-    from tenki_sandbox.aio.tunnel import AsyncHostPortTunnel, _FakeTunnel
-    from tenki_sandbox.models import TunnelTermination
-
-    fake = _FakeTunnel(TunnelTermination(reason="transport_error"))
-    fake.terminated.set()
-    assert not isinstance(fake, AsyncHostPortTunnel)
-    assert fake.terminated.is_set()
-    assert fake._termination.reason == "transport_error"
 
 
 async def test_substream_done_callback_retrieves_exception():

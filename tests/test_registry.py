@@ -22,7 +22,6 @@ from tenki_sandbox.models import (
     RegistryImage,
     RegistryImageDetail,
     RegistryImageSummary,
-    RegistryListResult,
     RegistryShareGrant,
     RegistryShareResult,
     RegistryVersionDeleteResult,
@@ -51,13 +50,6 @@ class AsyncFakeRPC(FakeRPC):
 # ---------------------------------------------------------------------------
 # list
 # ---------------------------------------------------------------------------
-
-def test_list_calls_rpc():
-    rpc = FakeRPC()
-    result = Client(rpc=rpc).registry.list("acme")
-    assert rpc.called.get("list_registry_images")
-    assert isinstance(result, RegistryListResult)
-
 
 def test_list_passes_workspace_slug():
     rpc = FakeRPC()

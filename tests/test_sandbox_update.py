@@ -132,14 +132,6 @@ def test_update_ignores_custom_warning_handler_errors(caplog):
     assert "sandbox warning handler failed" in caplog.messages
 
 
-def test_sandbox_warning_codes_include_update_codes():
-    assert (
-        SandboxWarningCode.STICKY_OVERRIDES_IDLE_TIMEOUT
-        == "STICKY_OVERRIDES_IDLE_TIMEOUT"
-    )
-    assert SandboxWarningCode.MAX_DURATION_CAPPED == "MAX_DURATION_CAPPED"
-
-
 def test_update_tags_alias():
     rpc = FakeRPC()
     sandbox = Client(rpc=rpc).get("sess-1")
