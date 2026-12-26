@@ -160,6 +160,94 @@ def test_archive_rejects_absolute_symlink(tmp_path):
         write_context_archive(io.BytesIO(), LocalContext(dir=tmp_path, paths=["app"]))
 
 
+@pytest.fixture
+def linked_context(tmp_path):
+    outside = write_context_files(tmp_path / "outside", {"secret.txt": "secret", "sub/secret.txt": "secret"})
+    write_context_files(tmp_path / "context-sibling", {"secret.txt": "secret"})
+    root = write_context_files(
+        tmp_path / "context", {"data/file.txt": "f", "data/sub/deep.txt": "d", "a/b/keep.txt": "k"}
+    )
+    for name, target in {
+        "absolute": outside,
+        "relative": "../outside",
+        "chain": "hop",
+        "hop": "relative",
+        "a/nested": outside,
+        "a/up": "b/../../..",
+        "file": outside / "secret.txt",
+        "sibling": "../context-sibling",
+        "inside": "data",
+        "inside-chain": "inside",
+        "a/inside-up": "../data",
+        "inside-abs": root / "data",
+        "data/file-ref": "file.txt",
+        "../context-link": root,
+    }.items():
+        os.symlink(target, root / name)
+    return root
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "absolute/secret.txt",
+        "absolute/sub",
+        "relative/secret.txt",
+        "chain/secret.txt",
+        "a/nested/secret.txt",
+        "a/up/outside/secret.txt",
+        "file",
+        "absolute",
+        "sibling/secret.txt",
+    ],
+)
+def test_archive_rejects_links_out_of_the_context(linked_context, source):
+    with pytest.raises(ValueError, match="outside the build context"):
+        write_context_archive(io.BytesIO(), LocalContext(dir=linked_context, paths=[source]))
+
+
+@pytest.mark.parametrize("root", [".", "../context-link"])
+@pytest.mark.parametrize(
+    ("source", "want"),
+    [
+        ("inside/file.txt", ["inside/", "inside/file.txt"]),
+        ("inside/sub", ["inside/", "inside/sub/", "inside/sub/deep.txt"]),
+        ("inside-chain/file.txt", ["inside-chain/", "inside-chain/file.txt"]),
+        ("a/inside-up/file.txt", ["a/", "a/inside-up/", "a/inside-up/file.txt"]),
+        ("inside-abs/file.txt", ["inside-abs/", "inside-abs/file.txt"]),
+        ("inside", ["inside"]),
+        ("data", ["data/", "data/file-ref", "data/file.txt", "data/sub/", "data/sub/deep.txt"]),
+    ],
+)
+def test_archive_follows_parent_links_inside_the_context(linked_context, root, source, want):
+    _, data = archive_context(LocalContext(dir=linked_context / root, paths=[source]))
+    assert archive_names(data) == want
+
+
+def test_archive_accepts_a_linked_context_root(linked_context):
+    _, data = archive_context(
+        LocalContext(dir=linked_context / "../context-link", paths=["."], ignore=["*", "!data"])
+    )
+    assert archive_names(data) == ["data/", "data/file-ref", "data/file.txt", "data/sub/", "data/sub/deep.txt"]
+
+
+@pytest.mark.parametrize("swapped", ["data", "data/z.txt"])
+def test_archive_rejects_a_path_that_becomes_a_link_during_the_upload(tmp_path, swapped):
+    outside = write_context_files(tmp_path / "outside", {"data/a.bin": "secret", "data/z.txt": "secret"})
+    root = write_context_files(tmp_path / "context", {"data/z.txt": "public"})
+    (root / "data/a.bin").write_bytes(os.urandom(1 << 20))
+
+    class SwappingWriter(io.BytesIO):
+        def write(self, data):
+            if len(data) > 1024 and not (root / swapped).is_symlink():
+                (root / swapped).rename(root / "moved")
+                (root / swapped).symlink_to(outside / swapped)
+            return super().write(data)
+
+    with pytest.raises(ValueError, match="outside the build context"):
+        write_context_archive(SwappingWriter(), LocalContext(dir=root, paths=["data"]))
+
+
 def test_copy_without_context_uses_the_local_directory():
     spec = TemplateSpec().from_container_image("node:22").copy("./app", "/app")
     spec.validate()

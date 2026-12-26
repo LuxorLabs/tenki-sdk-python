@@ -173,10 +173,11 @@ class _ContextEntry(NamedTuple):
     link: str
 
 
-def _collect_context_entries(local: LocalContext) -> list[_ContextEntry]:
+def _collect_context_entries(local: LocalContext) -> tuple[str, list[_ContextEntry]]:
     root = os.path.abspath(os.fspath(local.dir) if local.dir else ".")
     if not os.path.isdir(root):
         raise ValueError(f"build context {root} is not a directory")
+    root = os.path.realpath(root)
     rules: list[str] = []
     for name in (".dockerignore", ".luxorignore"):
         rules.extend(_read_ignore_file(os.path.join(root, name)))
@@ -192,7 +193,7 @@ def _collect_context_entries(local: LocalContext) -> list[_ContextEntry]:
         _walk_context_source(root, src, matcher, entries)
         if len(entries) == before and not _context_has_path(entries, src):
             raise ValueError(f"copy source {raw!r} matches no files in {root} after ignore rules")
-    return sorted(entries.values(), key=lambda entry: os.fsencode(entry.name))
+    return root, sorted(entries.values(), key=lambda entry: os.fsencode(entry.name))
 
 
 def _context_has_path(entries: dict[str, _ContextEntry], src: str) -> bool:
@@ -209,6 +210,9 @@ def _walk_context_source(
         start_info = os.lstat(start)
     except OSError:
         raise ValueError(f"copy source {src!r} is not in the build context {root}") from None
+    # The walk never follows links, but opening start follows any link among its parent directories.
+    if src != "." and not _is_within(root, os.path.realpath(os.path.dirname(start))):
+        raise ValueError(f"copy source {src!r} goes through a symlink that points outside the build context")
     stack = [(start, src, start_info)]
     while stack:
         abs_path, name, info = stack.pop()
@@ -257,6 +261,13 @@ def _escapes_context(name: str) -> bool:
     return name == ".." or name.startswith("../")
 
 
+def _is_within(root: str, path: str) -> bool:
+    try:
+        return os.path.commonpath([root, path]) == root
+    except ValueError:  # Different Windows drives.
+        return False
+
+
 class _ArchiveSink:
     def __init__(self, out: IO[bytes]) -> None:
         self._out = out
@@ -279,7 +290,7 @@ def write_context_archive(out: IO[bytes], local: LocalContext) -> tuple[str, int
     Entries are sorted with fixed owners, mtimes and modes, so the same files
     always produce the same archive.
     """
-    entries = _collect_context_entries(local)
+    root, entries = _collect_context_entries(local)
     sink = _ArchiveSink(out)
     with gzip.GzipFile(filename="", mode="wb", fileobj=sink, compresslevel=6, mtime=0) as gz:
         with tarfile.TarFile(
@@ -290,11 +301,27 @@ def write_context_archive(out: IO[bytes], local: LocalContext) -> tuple[str, int
             errors="surrogateescape",
         ) as archive:
             for entry in entries:
-                _write_context_entry(archive, entry)
+                _write_context_entry(archive, root, entry)
     return sink.hash.hexdigest(), sink.size
 
 
-def _write_context_entry(archive: tarfile.TarFile, entry: _ContextEntry) -> None:
+def _open_context_file(root: str, entry: _ContextEntry) -> IO[bytes]:
+    """Check the file after opening it, because a directory on its path can become a link after the walk."""
+    file = open(entry.source, "rb")
+    try:
+        resolved = os.path.realpath(entry.source)
+        if _is_within(root, resolved) and os.path.samestat(os.fstat(file.fileno()), os.lstat(resolved)):
+            return file
+    except OSError:
+        pass
+    file.close()
+    raise ValueError(
+        f"archive {entry.name}: it changed while the build context was read, "
+        "or it is now outside the build context"
+    )
+
+
+def _write_context_entry(archive: tarfile.TarFile, root: str, entry: _ContextEntry) -> None:
     info = tarfile.TarInfo(entry.name)
     info.mtime = _CONTEXT_EPOCH
     info.uid = info.gid = 0
@@ -309,7 +336,7 @@ def _write_context_entry(archive: tarfile.TarFile, entry: _ContextEntry) -> None
         return
     info.type, info.size = tarfile.REGTYPE, entry.size
     info.mode = 0o755 if entry.mode & 0o111 else 0o644
-    with open(entry.source, "rb") as file:
+    with _open_context_file(root, entry) as file:
         try:
             archive.addfile(info, file)
         except OSError as err:
