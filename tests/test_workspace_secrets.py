@@ -50,6 +50,7 @@ def endpoint():
             if name == "CreateSecret":
                 secret = metadata()
                 secret.repository = request.repository
+                secret.environment = request.environment
                 secret.description = request.description
                 return pb.CreateSecretResponse(secret=secret)
             if name == "ListSecrets":
@@ -153,6 +154,7 @@ async def test_wire_contract(endpoint, client_type, workspace_id):
             "SCOPED",
             b"value",
             repository="acme/api",
+            environment="staging",
             description="Deploy token",
             request_id="00000000-0000-4000-8000-000000000007",
         )
@@ -180,10 +182,17 @@ async def test_wire_contract(endpoint, client_type, workspace_id):
         assert requests[0].repository == "" and result.repository is None
         assert result.description == ""
         assert requests[11].repository == "acme/api" and requests[11].name == "SCOPED"
+        assert requests[11].environment == "staging"
         assert requests[11].description == "Deploy token"
         assert requests[11].request_id == "00000000-0000-4000-8000-000000000007"
         assert (scoped.repository, scoped.description) == ("acme/api", "Deploy token")
-        for repository in ("acme", "acme/api/extra", "/api"):
+        assert scoped.environment == "staging"
+        with pytest.raises(ValueError, match="environment requires a repository"):
+            await invoke(client, "create", "TOKEN", b"v", environment="staging")
+        for environment in ("  ", " prod", "prod\t"):
+            with pytest.raises(ValueError, match="whitespace"):
+                await invoke(client, "list", repository="acme/api", environment=environment)
+        for repository in ("acme", "acme/api/extra", "/api", "acme/api "):
             with pytest.raises(ValueError, match="owner/name"):
                 await invoke(client, "create", "TOKEN", b"v", repository=repository)
         assert len(requests) == 12
@@ -209,7 +218,12 @@ async def test_wire_contract(endpoint, client_type, workspace_id):
         )
         await invoke(client, "update", "secret", expected_revision=2, availability="workspace")
         await invoke(
-            client, "list", availability="repository", repository="acme/api", cursor="current"
+            client,
+            "list",
+            availability="repository",
+            repository="acme/api",
+            environment="staging",
+            cursor="current",
         )
         assert requests[13].HasField("description") and requests[13].description == ""
         assert (requests[13].availability, requests[13].repository) == (
@@ -218,6 +232,7 @@ async def test_wire_contract(endpoint, client_type, workspace_id):
         )
         assert requests[14].availability == pb.SECRET_AVAILABILITY_WORKSPACE
         assert not requests[14].HasField("description")
+        assert requests[15].environment == "staging"
         assert (requests[15].availability, requests[15].repository, requests[15].cursor) == (
             pb.SECRET_AVAILABILITY_REPOSITORY,
             "acme/api",
@@ -249,6 +264,8 @@ async def test_wire_contract(endpoint, client_type, workspace_id):
             await invoke(client, "update", "secret", expected_revision=2, repository="acme")
         with pytest.raises(ValueError, match="owner/name"):
             await invoke(client, "list", repository="acme")
+        with pytest.raises(ValueError, match="environment requires a repository"):
+            await invoke(client, "list", environment="staging")
         with pytest.raises(ValueError, match="cannot be combined"):
             await invoke(
                 client,

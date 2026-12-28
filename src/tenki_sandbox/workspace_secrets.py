@@ -43,6 +43,7 @@ class WorkspaceSecret:
     repository: str | None = None
     # One-line note for the people who manage the secret; empty when there is none.
     description: str = ""
+    environment: str | None = None
 
 
 @dataclass(frozen=True)
@@ -98,12 +99,25 @@ def _metadata(secret) -> WorkspaceSecret:
         revoked_at=_time(secret, "revoked_at"),
         deleted_at=_time(secret, "deleted_at"),
         repository=secret.repository or None,
+        environment=secret.environment or None,
         description=secret.description,
     )
 
 
+def _environment(environment: str | None, repository: str | None) -> str:
+    if environment and not repository:
+        raise ValueError("environment requires a repository")
+    if environment and environment.strip() != environment:
+        raise ValueError("environment must not have leading or trailing whitespace")
+    return environment or ""
+
+
 def _repository(repository: str) -> str:
-    if not isinstance(repository, str) or not re.fullmatch(r"[^/]+/[^/]+", repository):
+    if (
+        not isinstance(repository, str)
+        or repository.strip() != repository
+        or not re.fullmatch(r"[^/]+/[^/]+", repository)
+    ):
         raise ValueError(f"repository must be owner/name, got {repository!r}")
     return repository
 
@@ -130,6 +144,7 @@ def _create_request(
     repository: str | None,
     description: str | None,
     request_id: str | None,
+    environment: str | None,
 ):
     if not isinstance(value, bytes):
         raise TypeError("Secret value must be bytes")
@@ -140,6 +155,7 @@ def _create_request(
         request_id=request_id if request_id is not None else str(uuid4()),
         repository=_repository(repository) if repository else "",
         description=description or "",
+        environment=_environment(environment, repository),
     )
 
 
@@ -179,6 +195,7 @@ def _list_request(
     cursor: str,
     availability: SecretAvailability | None,
     repository: str | None,
+    environment: str | None,
 ):
     return pb.ListSecretsRequest(
         workspace_id=workspace_id,
@@ -186,6 +203,7 @@ def _list_request(
         cursor=cursor,
         availability=_availability(availability, repository),
         repository=repository or "",
+        environment=_environment(environment, repository),
     )
 
 
@@ -229,13 +247,15 @@ class _Secrets(_SecretsBase):
         value: bytes,
         *,
         repository: str | None = None,
+        environment: str | None = None,
         description: str | None = None,
         request_id: str | None = None,
     ) -> WorkspaceSecret:
         """Create a secret. With ``repository`` (owner/name, connected to the workspace),
-        only CI jobs there get it, in place of a workspace secret of the same name."""
+        only CI jobs there get it, in place of a workspace secret of the same name. ``environment`` requires
+        ``repository`` and limits access to jobs approved for that CI environment."""
         request = _create_request(
-            self._workspace_id, name, value, repository, description, request_id
+            self._workspace_id, name, value, repository, description, request_id, environment
         )
         return self._create(request)
 
@@ -301,11 +321,12 @@ class _Secrets(_SecretsBase):
         cursor: str = "",
         availability: SecretAvailability | None = None,
         repository: str | None = None,
+        environment: str | None = None,
     ) -> SecretPage:
         """availability filters the list; repository, with or without availability="repository",
-        narrows it to one repository."""
+        narrows it to one repository. ``environment`` filters within that repository."""
         request = _list_request(
-            self._workspace_id, page_size, cursor, availability, repository
+            self._workspace_id, page_size, cursor, availability, repository, environment
         )
         try:
             response = self._stub.ListSecrets(
@@ -418,13 +439,15 @@ class _AsyncSecrets(_SecretsBase):
         value: bytes,
         *,
         repository: str | None = None,
+        environment: str | None = None,
         description: str | None = None,
         request_id: str | None = None,
     ) -> WorkspaceSecret:
         """Create a secret. With ``repository`` (owner/name, connected to the workspace),
-        only CI jobs there get it, in place of a workspace secret of the same name."""
+        only CI jobs there get it, in place of a workspace secret of the same name. ``environment`` requires
+        ``repository`` and limits access to jobs approved for that CI environment."""
         request = _create_request(
-            self._workspace_id, name, value, repository, description, request_id
+            self._workspace_id, name, value, repository, description, request_id, environment
         )
         return await self._create(request)
 
@@ -490,11 +513,12 @@ class _AsyncSecrets(_SecretsBase):
         cursor: str = "",
         availability: SecretAvailability | None = None,
         repository: str | None = None,
+        environment: str | None = None,
     ) -> SecretPage:
         """availability filters the list; repository, with or without availability="repository",
-        narrows it to one repository."""
+        narrows it to one repository. ``environment`` filters within that repository."""
         request = _list_request(
-            self._workspace_id, page_size, cursor, availability, repository
+            self._workspace_id, page_size, cursor, availability, repository, environment
         )
         try:
             response = await self._stub.ListSecrets(

@@ -47,6 +47,7 @@ class Server(
             name=request.name,
             value=request.value,
             repository=request.repository,
+            environment=request.environment,
             description=request.description,
         )
         variable.created_at.FromDatetime(CREATED_AT)
@@ -76,7 +77,9 @@ class Server(
             # The largest page: 100 variables of 64 KiB, beyond gRPC's default 4 MiB.
             full = [pb.Variable(id=f"variable-{i}", value="x" * (64 << 10)) for i in range(100)]
             return pb.ListVariablesResponse(variables=full)
-        variable = pb.Variable(id="variable-1", name="API_URL", value="b", repository="acme/web")
+        variable = pb.Variable(
+            id="variable-1", name="API_URL", value="b", repository="acme/web", environment="staging"
+        )
         return pb.ListVariablesResponse(variables=[variable], next_cursor="next")
 
     def ListSecretRepositories(self, request, context):
@@ -120,6 +123,7 @@ async def test_create_sends_scope_and_returns_value(client, server):
         "API_URL",
         "https://api.acme.dev",
         repository="acme/web",
+        environment="staging",
         description="Staging API",
     )
     empty = await call(client, "create", "EMPTY", "")
@@ -130,6 +134,7 @@ async def test_create_sends_scope_and_returns_value(client, server):
             name="API_URL",
             value="https://api.acme.dev",
             repository="acme/web",
+            environment="staging",
             description="Staging API",
         ),
         pb.CreateVariableRequest(workspace_id="workspace", name="EMPTY"),
@@ -141,6 +146,7 @@ async def test_create_sends_scope_and_returns_value(client, server):
         name="API_URL",
         value="https://api.acme.dev",
         repository="acme/web",
+        environment="staging",
         description="Staging API",
         created_at=CREATED_AT,
     )
@@ -179,6 +185,13 @@ async def test_update_sends_only_what_is_set(client, server):
 @pytest.mark.parametrize(
     "method, args, kwargs, error, match",
     [
+        (
+            "create",
+            ("API_URL", "x"),
+            {"environment": "staging"},
+            ValueError,
+            "requires a repository",
+        ),
         ("create", ("API_URL", "x"), {"repository": "acme"}, ValueError, "owner/name"),
         (
             "update",
@@ -188,6 +201,7 @@ async def test_update_sends_only_what_is_set(client, server):
             "cannot be combined",
         ),
         ("update", ("variable-1",), {"availability": "repository"}, ValueError, "owner/name"),
+        ("list", (), {"environment": "staging"}, ValueError, "requires a repository"),
         ("list", (), {"availability": "everywhere"}, ValueError, "availability"),
         ("create", ("API_URL", b"x"), {}, TypeError, "str"),
         ("update", ("variable-1",), {"value": b"x"}, TypeError, "str"),
@@ -218,7 +232,9 @@ async def test_get_and_delete_by_id(client, server):
 
 
 async def test_list_and_repositories(client, server):
-    page = await call(client, "list", page_size=2, cursor="current", repository="acme/web")
+    page = await call(
+        client, "list", page_size=2, cursor="current", repository="acme/web", environment="staging"
+    )
     await call(client, "list", availability="workspace")
     repositories = await call(
         client, "list_repositories", page_size=1, cursor="acme/a", search="acme"
@@ -227,7 +243,12 @@ async def test_list_and_repositories(client, server):
     assert page == VariablePage(
         [
             WorkspaceVariable(
-                id="variable-1", workspace_id="", name="API_URL", value="b", repository="acme/web"
+                id="variable-1",
+                workspace_id="",
+                name="API_URL",
+                value="b",
+                repository="acme/web",
+                environment="staging",
             )
         ],
         "next",
@@ -240,6 +261,7 @@ async def test_list_and_repositories(client, server):
             cursor="current",
             availability=pb.VARIABLE_AVAILABILITY_REPOSITORY,
             repository="acme/web",
+            environment="staging",
         ),
         pb.ListVariablesRequest(
             workspace_id="workspace", availability=pb.VARIABLE_AVAILABILITY_WORKSPACE

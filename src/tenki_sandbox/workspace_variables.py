@@ -10,7 +10,13 @@ from ._internal.proto.tenki.cloud.workspace.v1beta1 import secrets_pb2 as secret
 from ._internal.proto.tenki.cloud.workspace.v1beta1 import secrets_pb2_grpc
 from ._internal.proto.tenki.cloud.workspace.v1beta1 import variables_pb2 as pb
 from ._internal.proto.tenki.cloud.workspace.v1beta1 import variables_pb2_grpc
-from .workspace_secrets import SecretRepositoryPage, _repository, _repository_page, _time
+from .workspace_secrets import (
+    SecretRepositoryPage,
+    _environment,
+    _repository,
+    _repository_page,
+    _time,
+)
 
 
 class WorkspaceVariableError(Exception):
@@ -37,6 +43,7 @@ class WorkspaceVariable:
     description: str = ""
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    environment: str | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +59,7 @@ def _variable(variable) -> WorkspaceVariable:
         name=variable.name,
         value=variable.value,
         repository=variable.repository or None,
+        environment=variable.environment or None,
         description=variable.description,
         created_at=_time(variable, "created_at"),
         updated_at=_time(variable, "updated_at"),
@@ -91,7 +99,12 @@ def _value(value: str) -> str:
 
 
 def _create_request(
-    workspace_id: str, name: str, value: str, repository: str | None, description: str | None
+    workspace_id: str,
+    name: str,
+    value: str,
+    repository: str | None,
+    description: str | None,
+    environment: str | None,
 ):
     return pb.CreateVariableRequest(
         workspace_id=workspace_id,
@@ -99,6 +112,7 @@ def _create_request(
         value=_value(value),
         repository=_repository(repository) if repository else "",
         description=description or "",
+        environment=_environment(environment, repository),
     )
 
 
@@ -129,6 +143,7 @@ def _list_request(
     cursor: str,
     availability: VariableAvailability | None,
     repository: str | None,
+    environment: str | None,
 ):
     return pb.ListVariablesRequest(
         workspace_id=workspace_id,
@@ -136,6 +151,7 @@ def _list_request(
         cursor=cursor,
         availability=_availability(availability, repository),
         repository=repository or "",
+        environment=_environment(environment, repository),
     )
 
 
@@ -170,11 +186,15 @@ class _Variables(_VariablesBase):
         value: str,
         *,
         repository: str | None = None,
+        environment: str | None = None,
         description: str | None = None,
     ) -> WorkspaceVariable:
         """With ``repository`` (owner/name, connected to the workspace), only CI jobs there get it,
-        in place of a workspace variable of the same name."""
-        request = _create_request(self._workspace_id, name, value, repository, description)
+        in place of a workspace variable of the same name. ``environment`` requires
+        ``repository`` and limits access to jobs approved for that CI environment."""
+        request = _create_request(
+            self._workspace_id, name, value, repository, description, environment
+        )
         response = self._call(self._stub.CreateVariable, request)
         return _variable(response.variable)
 
@@ -213,10 +233,13 @@ class _Variables(_VariablesBase):
         cursor: str = "",
         availability: VariableAvailability | None = None,
         repository: str | None = None,
+        environment: str | None = None,
     ) -> VariablePage:
         """availability filters the list; repository, with or without availability="repository",
-        narrows it to one repository."""
-        request = _list_request(self._workspace_id, page_size, cursor, availability, repository)
+        narrows it to one repository. ``environment`` filters within that repository."""
+        request = _list_request(
+            self._workspace_id, page_size, cursor, availability, repository, environment
+        )
         response = self._call(self._stub.ListVariables, request)
         return _page(response)
 
@@ -246,11 +269,15 @@ class _AsyncVariables(_VariablesBase):
         value: str,
         *,
         repository: str | None = None,
+        environment: str | None = None,
         description: str | None = None,
     ) -> WorkspaceVariable:
         """With ``repository`` (owner/name, connected to the workspace), only CI jobs there get it,
-        in place of a workspace variable of the same name."""
-        request = _create_request(self._workspace_id, name, value, repository, description)
+        in place of a workspace variable of the same name. ``environment`` requires
+        ``repository`` and limits access to jobs approved for that CI environment."""
+        request = _create_request(
+            self._workspace_id, name, value, repository, description, environment
+        )
         response = await self._call(self._stub.CreateVariable, request)
         return _variable(response.variable)
 
@@ -289,10 +316,13 @@ class _AsyncVariables(_VariablesBase):
         cursor: str = "",
         availability: VariableAvailability | None = None,
         repository: str | None = None,
+        environment: str | None = None,
     ) -> VariablePage:
         """availability filters the list; repository, with or without availability="repository",
-        narrows it to one repository."""
-        request = _list_request(self._workspace_id, page_size, cursor, availability, repository)
+        narrows it to one repository. ``environment`` filters within that repository."""
+        request = _list_request(
+            self._workspace_id, page_size, cursor, availability, repository, environment
+        )
         response = await self._call(self._stub.ListVariables, request)
         return _page(response)
 
