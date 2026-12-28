@@ -20,6 +20,7 @@ from _fakes import FakeRPCError as AsyncRPCError
 from _fakes import client_session as _session
 from _fakes import session as fake_session
 
+from tenki_sandbox.aio import sandbox as aio_sandbox_module
 from tenki_sandbox import (
     AsyncClient,
     AsyncSandbox,
@@ -36,6 +37,7 @@ from tenki_sandbox import (
     SnapshotNotFoundError,
     UnavailableError,
     WaitReadyFailedError,
+    VolumeDetachWaitTimeoutError,
 )
 from tenki_sandbox._pb import pb
 from tenki_sandbox.aio.data_plane import _AsyncDataPlaneEndpointHints
@@ -1766,3 +1768,53 @@ async def test_async_resume_does_not_retry_ssh_unavailable(monkeypatch):
         await sandbox.resume()
     assert len(rpc.requests["resume_session"]) == 1
     assert sleeps == []
+
+
+DETACH_WAIT_CASES = pytest.mark.parametrize(
+    ("wait", "detached_on_refresh", "want_refreshes", "want_sleeps", "want_states", "times_out"),
+    [
+        (3, None, 7, [0.5] * 6, ["SYNC_PENDING"], True),
+        (3, 7, 7, [0.5] * 6, ["DETACHED"], False),
+        (0.7, None, 3, [0.5, 0.2], ["SYNC_PENDING"], True),
+        (0, None, 0, [], [], False),
+    ],
+    ids=["never detaches", "detaches at the deadline", "last sleep is cut to the time left", "does not wait"],
+)
+
+@DETACH_WAIT_CASES
+async def test_async_volume_detach_wait(
+    monkeypatch, wait, detached_on_refresh, want_refreshes, want_sleeps, want_states, times_out
+):
+    sandbox = await AsyncClient(rpc=FakeControlRPC()).create(wait=False)
+    clock = FakeClock()
+    refreshes = []
+
+    def set_state(state):
+        mounts = (VolumeMount(volume_id="vol-1", mount_path="/data", state=state),)
+        sandbox._info = dataclasses.replace(sandbox.info, volume_mounts=mounts)
+
+    async def refresh():
+        refreshes.append(clock.now)
+        set_state("DETACHED" if len(refreshes) == detached_on_refresh else "SYNC_PENDING")
+
+    class FakeAsyncio:
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+        async def sleep(self, seconds):
+            clock.sleep(seconds)
+
+    monkeypatch.setattr(aio_sandbox_module, "asyncio", FakeAsyncio())
+
+    set_state("ATTACHED")
+    monkeypatch.setattr(sandbox, "refresh", refresh)
+    monkeypatch.setattr(aio_sandbox_module, "time", clock)
+    if times_out:
+        with pytest.raises(VolumeDetachWaitTimeoutError, match="timeout waiting for volume vol-1 to detach") as raised:
+            await sandbox.detach_volume("vol-1", wait=wait)
+        assert isinstance(raised.value, TimeoutError)
+    else:
+        await sandbox.detach_volume("vol-1", wait=wait)
+    assert [mount.state for mount in sandbox.info.volume_mounts] == want_states
+    assert len(refreshes) == want_refreshes
+    assert clock.sleeps == pytest.approx(want_sleeps)

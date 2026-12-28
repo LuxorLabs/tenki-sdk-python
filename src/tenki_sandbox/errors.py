@@ -203,6 +203,10 @@ class ResumeWaitTimeoutError(SandboxError, TimeoutError):
     """A resume did not reach RUNNING in time; it may still land. Also a TimeoutError."""
 
 
+class VolumeDetachWaitTimeoutError(SandboxError, TimeoutError):
+    """A volume detach did not finish in time; it is still in progress. Also a TimeoutError."""
+
+
 class TemplateNotFoundError(SandboxError):
     pass
 

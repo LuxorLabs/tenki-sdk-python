@@ -25,6 +25,7 @@ from ..errors import (
     PauseWaitCancelledError,
     ResumeWaitCancelledError,
     ResumeWaitTimeoutError,
+    VolumeDetachWaitTimeoutError,
     SessionNotFoundError,
     UnavailableError,
     WaitReadyFailedError,
@@ -1147,7 +1148,10 @@ class AsyncSandbox:
     ) -> None:
         """``force`` unplugs an attached volume the guest cannot unmount (writes the guest has
         not flushed are lost). It never releases a ``SYNC_PENDING`` attachment; wait for sync
-        back to finish or request operator recovery."""
+        back to finish or request operator recovery.
+
+        Raises ``VolumeDetachWaitTimeoutError``, a ``TimeoutError``, when the detach has not
+        finished after ``wait`` seconds. ``wait=0`` returns as soon as the detach is accepted."""
         try:
             await self._client._rpc.detach_volume(
                 pb.DetachVolumeRequest(
@@ -1158,11 +1162,17 @@ class AsyncSandbox:
             raise map_rpc_error(err) from err
 
         deadline = time.monotonic() + wait
-        while wait > 0 and time.monotonic() < deadline:
+        while wait > 0:
             await self.refresh()
             if self._is_volume_detached(volume_id):
                 return
-            await asyncio.sleep(0.5)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise VolumeDetachWaitTimeoutError(
+                    f"timeout waiting for volume {volume_id} to detach from sandbox {self.id}; "
+                    "the detach is still in progress, call refresh() to see when it finishes"
+                )
+            await asyncio.sleep(min(0.5, remaining))
         mounts = tuple(
             mount for mount in self._info.volume_mounts if mount.volume_id != volume_id
         )

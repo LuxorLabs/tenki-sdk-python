@@ -16,9 +16,11 @@ from _fakes import (
     FakeWhoAmIRPC,
 )
 from _fakes import FakeClientRPC as FakeRPC
+from _fakes import FakeClock
 from _fakes import FakeRPCError as AsyncRPCError
 
 import tenki_sandbox
+from tenki_sandbox import sandbox as sandbox_module
 from tenki_sandbox import (
     AsyncClient,
     AsyncSandbox,
@@ -33,6 +35,7 @@ from tenki_sandbox import (
     SandboxError,
     TemplateRuntimeFailedError,
     UnauthorizedError,
+    VolumeDetachWaitTimeoutError,
 )
 from tenki_sandbox._pagination import advance_page_token
 from tenki_sandbox._pb import pb, template_pb
@@ -442,6 +445,47 @@ def test_volume_detach_waits_past_historical_detached_attachment():
         ),
     )
     assert sandbox._is_volume_detached("vol-1") is True
+
+
+DETACH_WAIT_CASES = pytest.mark.parametrize(
+    ("wait", "detached_on_refresh", "want_refreshes", "want_sleeps", "want_states", "times_out"),
+    [
+        (3, None, 7, [0.5] * 6, ["SYNC_PENDING"], True),
+        (3, 7, 7, [0.5] * 6, ["DETACHED"], False),
+        (0.7, None, 3, [0.5, 0.2], ["SYNC_PENDING"], True),
+        (0, None, 0, [], [], False),
+    ],
+    ids=["never detaches", "detaches at the deadline", "last sleep is cut to the time left", "does not wait"],
+)
+
+@DETACH_WAIT_CASES
+def test_volume_detach_wait(
+    monkeypatch, wait, detached_on_refresh, want_refreshes, want_sleeps, want_states, times_out
+):
+    sandbox = Client(rpc=FakeRPC()).create(workspace_id="ws-1", wait=False)
+    clock = FakeClock()
+    refreshes = []
+
+    def set_state(state):
+        mounts = (VolumeMount(volume_id="vol-1", mount_path="/data", state=state),)
+        sandbox._info = dataclasses.replace(sandbox.info, volume_mounts=mounts)
+
+    def refresh():
+        refreshes.append(clock.now)
+        set_state("DETACHED" if len(refreshes) == detached_on_refresh else "SYNC_PENDING")
+
+    set_state("ATTACHED")
+    monkeypatch.setattr(sandbox, "refresh", refresh)
+    monkeypatch.setattr(sandbox_module, "time", clock)
+    if times_out:
+        with pytest.raises(VolumeDetachWaitTimeoutError, match="timeout waiting for volume vol-1 to detach") as raised:
+            sandbox.detach_volume("vol-1", wait=wait)
+        assert isinstance(raised.value, TimeoutError)
+    else:
+        sandbox.detach_volume("vol-1", wait=wait)
+    assert [mount.state for mount in sandbox.info.volume_mounts] == want_states
+    assert len(refreshes) == want_refreshes
+    assert clock.sleeps == pytest.approx(want_sleeps)
 
 
 def test_client_enables_http2_keepalive(monkeypatch):
