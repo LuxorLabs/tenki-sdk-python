@@ -58,6 +58,7 @@ def _final_cost(session_id: str = "session-1") -> pb.SessionCost:
         as_of=Timestamp(seconds=1_700_004_200),
         billed_running_seconds=3600,
         billed_paused_seconds=600,
+        reason=pb.SESSION_COST_REASON_USAGE_INCOMPLETE,
     )
 
 
@@ -103,6 +104,7 @@ def test_get_session_cost_maps_every_field():
         as_of=_at(1_700_004_200),
         billed_running_seconds=3600,
         billed_paused_seconds=600,
+        reason="USAGE_INCOMPLETE",
     )
 
 
@@ -143,11 +145,13 @@ def test_session_cost_distinguishes_zero_total_from_unset():
 def test_session_cost_maps_unknown_enum_values_to_unspecified():
     proto = pb.SessionCost(session_id="session-1", lines=[pb.SessionCostLine()])
     proto.status = 99
+    proto.reason = 99
     proto.lines[0].item = 99
     proto.lines[0].unit = 99
     cost = session_cost(proto)
 
     assert cost.status == "UNSPECIFIED"
+    assert cost.reason == "UNSPECIFIED"
     assert cost.lines[0].item == "UNSPECIFIED"
     assert cost.lines[0].unit == "UNSPECIFIED"
     assert cost.lines[0].started_at is None
@@ -191,9 +195,16 @@ def test_sandbox_cost_uses_its_session_id():
 
 
 def test_session_cost_runtime_descriptors_and_transport_methods():
-    assert {"session_id", "status", "total_usd", "lines", "as_of", "billed_running_seconds", "billed_paused_seconds"} == set(
-        pb.SessionCost.DESCRIPTOR.fields_by_name
-    )
+    assert {
+        "session_id",
+        "status",
+        "total_usd",
+        "lines",
+        "as_of",
+        "billed_running_seconds",
+        "billed_paused_seconds",
+        "reason",
+    } == set(pb.SessionCost.DESCRIPTOR.fields_by_name)
     assert {"item", "quantity", "unit", "amount_usd", "started_at", "ended_at"} == set(
         pb.SessionCostLine.DESCRIPTOR.fields_by_name
     )

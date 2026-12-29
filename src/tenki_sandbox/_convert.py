@@ -139,6 +139,7 @@ def session_cost(proto) -> SessionCost:
         as_of=datetime_from_proto(proto.as_of) if proto.HasField("as_of") else None,
         billed_running_seconds=int(proto.billed_running_seconds),
         billed_paused_seconds=int(proto.billed_paused_seconds),
+        reason=_enum_name(pb.SessionCostReason, proto.reason, "SESSION_COST_REASON_"),
     )
 
 

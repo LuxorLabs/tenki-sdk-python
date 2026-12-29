@@ -427,6 +427,17 @@ class SessionMetrics:
 SessionCostStatus = Literal["UNSPECIFIED", "ACCRUING", "FINAL", "UNAVAILABLE"]
 SessionCostItem = Literal["UNSPECIFIED", "CPU", "MEMORY", "DISK", "PAUSED_STORAGE"]
 SessionCostUnit = Literal["UNSPECIFIED", "VCPU_SECOND", "GIB_SECOND"]
+SessionCostReason = Literal[
+    "UNSPECIFIED",
+    "AWAITING_METERING",
+    "TEMPLATE_BUILD",
+    "NOT_BILLED",
+    "NEVER_READY",
+    "BEFORE_TRACKING",
+    "CI_RUNNER_USAGE",
+    "USAGE_INCOMPLETE",
+    "METERING_MISSING",
+]
 
 
 # Quantities and USD amounts stay decimal strings so no precision is lost.
@@ -454,6 +465,9 @@ class SessionCost:
     as_of: datetime | None = None
     billed_running_seconds: int = 0
     billed_paused_seconds: int = 0
+    #: Why the cost has this status or is zero; "UNSPECIFIED" from an older server, or for a metered cost
+    #: that needs no explanation.
+    reason: SessionCostReason = "UNSPECIFIED"
 
 
 @dataclass(frozen=True)
