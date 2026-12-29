@@ -91,6 +91,8 @@ CLIENT_CONNECT_PARAMS = {
     "base_url",
     "gateway_url",
     "timeout",
+    "upload_idle_timeout",
+    "upload_retries",
     "warning_handler",
 }
 

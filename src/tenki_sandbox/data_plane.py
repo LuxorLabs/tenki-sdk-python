@@ -387,9 +387,14 @@ class GrpcDataPlaneRPC:
                 metadata += ((DATA_PLANE_CREDENTIAL_HEADER, credential),)
             metadata += CLIENT_METADATA
             wrapped = _wrap_request(name, request, self._session_id)
-            resp = method(wrapped, *args, metadata=metadata, **kwargs)
+            progress = kwargs.pop("_upload_progress", None)
+            if progress is None:
+                resp = method(wrapped, *args, metadata=metadata, **kwargs)
+            else:
+                resp = progress.wait(method.future(wrapped, *args, metadata=metadata, **kwargs))
             return _unwrap_response(name, resp)
 
+        call._accepts_upload_progress = True
         return call
 
 

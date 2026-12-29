@@ -14,6 +14,7 @@ from typing import Sequence
 from .. import _storage, constants
 from .._convert import exposed_port, sandbox_info
 from .._pb import pb
+from ..constants import DEFAULT_UPLOAD_IDLE_TIMEOUT, DEFAULT_UPLOAD_RETRIES
 from .._time import duration, seconds
 from ..client import _normalize_tags
 from ..errors import (
@@ -126,7 +127,7 @@ class AsyncSandbox:
         self._bind_data_plane(
             data_plane_endpoint, data_plane_credential, data_plane_route_status
         )
-        self.fs = AsyncSandboxFS(self._session_rpc, info.id, self._require_file_user)
+        self.fs = AsyncSandboxFS(self._session_rpc, info.id, self._require_file_user, sandbox=self)
         self.git = AsyncSandboxGit(self)
 
     def _bind_data_plane(
@@ -413,6 +414,8 @@ class AsyncSandbox:
         base_url: str | None = None,
         gateway_url: str | None = None,
         timeout: float | None = None,
+        upload_idle_timeout: float = DEFAULT_UPLOAD_IDLE_TIMEOUT,
+        upload_retries: int = DEFAULT_UPLOAD_RETRIES,
         warning_handler: WarningHandler | None = default_warning_handler,
         workspace_id: str | None = None,
         name: str | None = None,
@@ -477,6 +480,8 @@ class AsyncSandbox:
             base_url=base_url,
             gateway_url=gateway_url,
             timeout=timeout,
+            upload_idle_timeout=upload_idle_timeout,
+            upload_retries=upload_retries,
             warning_handler=warning_handler,
         )
         try:

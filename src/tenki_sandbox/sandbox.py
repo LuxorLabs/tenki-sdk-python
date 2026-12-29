@@ -13,6 +13,7 @@ from typing import Sequence
 from . import _storage, constants
 from ._convert import exposed_port, sandbox_info
 from ._pb import pb
+from .constants import DEFAULT_UPLOAD_IDLE_TIMEOUT, DEFAULT_UPLOAD_RETRIES
 from ._time import duration, seconds
 from .data_plane import (
     DataPlaneCredentialManager,
@@ -123,7 +124,7 @@ class Sandbox:
         self._apply_data_plane_response(
             data_plane_endpoint, data_plane_credential, data_plane_route_status
         )
-        self.fs = SandboxFS(_SessionRPC(self), info.id, self._require_file_user)
+        self.fs = SandboxFS(_SessionRPC(self), info.id, self._require_file_user, sandbox=self)
         self.git = SandboxGit(self)
 
     @property
@@ -384,6 +385,8 @@ class Sandbox:
         base_url: str | None = None,
         gateway_url: str | None = None,
         timeout: float | None = None,
+        upload_idle_timeout: float = DEFAULT_UPLOAD_IDLE_TIMEOUT,
+        upload_retries: int = DEFAULT_UPLOAD_RETRIES,
         warning_handler: WarningHandler | None = default_warning_handler,
         workspace_id: str | None = None,
         name: str | None = None,
@@ -447,6 +450,8 @@ class Sandbox:
             base_url=base_url,
             gateway_url=gateway_url,
             timeout=timeout,
+            upload_idle_timeout=upload_idle_timeout,
+            upload_retries=upload_retries,
             warning_handler=warning_handler,
         )
         try:

@@ -1,14 +1,44 @@
 from __future__ import annotations
 
 import threading
+import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from ._convert import file_info
+from ._convert import file_info, sandbox_info
 from ._pb import pb
-from .errors import FileNotFoundError, FileTooLargeError, IncompleteWriteError, SandboxError, StreamClosedError, ensure_full_write, map_rpc_error, map_write_error
+from ._upload import (
+    PART_BYTES,
+    STREAM_LANES,
+    STREAM_PART_BUFFERS,
+    STREAM_PART_BYTES,
+    SourceError,
+    UploadOptions,
+    UploadProgress,
+    buffered_parts,
+    check_part_ack,
+    raise_if_expired,
+    retry_delay,
+    retryable,
+    should_refresh_expiry,
+    source_chunks,
+    stat_fallback,
+    submit_blocking,
+)
+from .errors import (
+    FileNotFoundError,
+    FileTooLargeError,
+    IncompleteWriteError,
+    SandboxError,
+    SessionNotFoundError,
+    StreamClosedError,
+    UploadStalledError,
+    ensure_full_write,
+    map_rpc_error,
+    map_write_error,
+)
 from .models import FileInfo
 
 # The data plane refuses unary ReadFile/WriteFile above this, so larger content goes over the stream RPCs.
@@ -31,6 +61,11 @@ def _parallel_read_lane_count(size: int) -> int:
 
 # Larger files are read over one stream instead of allocating the size the sandbox reports up front.
 _PARALLEL_READ_MAX_BYTES = 1 << 30
+
+
+def _lanes(rpc, count: int) -> list:
+    lanes = getattr(rpc, "lanes", None)
+    return lanes(count) if callable(lanes) else [rpc]
 
 
 def _parallel_read_size_ok(size: int) -> bool:
@@ -83,8 +118,7 @@ def _read_parallel(rpc, session_id: str, path: str, size: int) -> bytes | None:
     before = _stat_identity(rpc, session_id, path)
     if before is None or before[0] != size:
         return None
-    lanes = getattr(rpc, "lanes", None)
-    rpcs = lanes(_parallel_read_lane_count(size)) if callable(lanes) else [rpc]
+    rpcs = _lanes(rpc, _parallel_read_lane_count(size))
     buf = bytearray(size)
     view = memoryview(buf)
     ranges = _parallel_read_ranges(size, len(rpcs))
@@ -118,7 +152,7 @@ def _large_write_target(resp) -> tuple[int, bool]:
     return mode, resp.supports_parallel_file_writes
 
 
-def _write_chunks(data: bytes | memoryview) -> Iterable[bytes]:
+def _write_chunks(data: bytes | bytearray | memoryview) -> Iterable[bytes]:
     view = memoryview(data)
     for offset in range(0, len(view), _WRITE_STREAM_CHUNK_BYTES):
         yield bytes(view[offset : offset + _WRITE_STREAM_CHUNK_BYTES])
@@ -135,7 +169,11 @@ def _stream_write(
     sync: bool = False,
     privileged: bool = False,
     user: str = "",
+    options: UploadOptions,
     part: tuple[str, int, int] | None = None,
+    resumable: bool = False,
+    finish: bool = False,
+    shared: UploadProgress | None = None,
 ):
     """Send one write stream on ``rpc``: a whole file, or one ``(upload_id, offset, total_size)`` part of a parallel write."""
     sent = 0
@@ -143,24 +181,27 @@ def _stream_write(
     source_errors: list[Exception] = []
     upload_id, offset, total_size = part or ("", 0, 0)
 
+    start = pb.WriteFileStreamStart(
+        session_id=session_id,
+        path=path,
+        mode=mode,
+        truncate=truncate,
+        sync=sync,
+        privileged=privileged,
+        user=user,
+        upload_id=upload_id,
+        offset=offset,
+        total_size=total_size,
+        resumable=resumable,
+        finish_upload=finish,
+        create_upload=resumable and not shared.acknowledged,
+    )
+
     def requests():
         nonlocal sent, sent_all
-        yield pb.WriteFileStreamRequest(
-            start=pb.WriteFileStreamStart(
-                session_id=session_id,
-                path=path,
-                mode=mode,
-                truncate=truncate,
-                sync=sync,
-                privileged=privileged,
-                user=user,
-                upload_id=upload_id,
-                offset=offset,
-                total_size=total_size,
-            )
-        )
+        yield pb.WriteFileStreamRequest(start=start)
         try:
-            for chunk in chunks:
+            for chunk in source_chunks(chunks, progress):
                 if isinstance(chunk, str):
                     chunk = chunk.encode()
                 sent += len(chunk)
@@ -169,20 +210,29 @@ def _stream_write(
             source_errors.append(err)  # grpc reports only "Exception iterating requests!"
             raise
         sent_all = True
+        progress.advance(unacked=min(sent, PART_BYTES))
 
     try:
-        resp = rpc.write_file_stream(requests())
+        write_file_stream = rpc.write_file_stream
+        progress = UploadProgress(options, shared=shared)
+        resp = progress.call(write_file_stream, requests())
     except Exception as err:
         if source_errors:
             source = source_errors[0]
-            if isinstance(source, SandboxError):
+            if part or isinstance(source, UploadStalledError):
                 raise source
-            raise SandboxError(str(source)) from source
-        raise map_write_error(err) from err
+            raise SourceError(source) from source
+        mapped = map_write_error(err)
+        if mapped is err:
+            raise
+        raise mapped from err
     # An early OK would otherwise truncate silently; this only catches frames not yet handed to the transport.
     if not sent_all:
         raise StreamClosedError("server ended the write stream before all data was sent")
     ensure_full_write(path, sent, resp.bytes_written)
+    if resumable:
+        check_part_ack(start, resp)
+        shared.acknowledged = True
     return resp
 
 
@@ -190,33 +240,52 @@ def _parallel_writes_unavailable(err: BaseException) -> bool:
     return "does not support parallel file writes" in str(err)
 
 
-def _check_parallel_responses(path: str, upload_id: str, responses: list) -> str:
+def _check_parallel_responses(path: str, upload_id: str, responses: list, *, resumable: bool) -> str:
     if any(resp.upload_id != upload_id for resp in responses):
         return "unsupported"
     committed = sum(1 for resp in responses if resp.committed)
     # Fall back to one stream when no part committed: the upload was never renamed into place.
-    if committed == 0:
+    if committed == 0 and not resumable:
         return "part-failed"
     if committed != 1:
         raise IncompleteWriteError(f"write incomplete: {path}: the sandbox did not commit the parallel write exactly once")
     return "written"
 
 
-def _write_parallel(rpc, session_id: str, path: str, data: bytes, mode: int) -> str:
+def _write_part(
+    rpc, session_id: str, path: str, data: bytes | bytearray | memoryview, *,
+    mode: int, options: UploadOptions, part: tuple[str, int, int], sync: bool = False, finish: bool = False,
+    shared: UploadProgress | None = None,
+):
+    for attempt in range(options.retries + 1):
+        try:
+            return _stream_write(
+                rpc, session_id, path, _write_chunks(data), mode=mode, sync=sync, options=options,
+                part=part, resumable=True, finish=finish, shared=shared,
+            )
+        except SandboxError as err:
+            if attempt == options.retries or not retryable(err) or (shared is not None and shared.stopped):
+                raise
+            time.sleep(retry_delay(attempt))
+
+
+def _write_parallel(
+    rpc, session_id: str, path: str, data: bytes, mode: int, options: UploadOptions, resumable: bool,
+) -> str:
     """Write ``data`` as concurrent parts that the sandbox assembles and renames into place.
 
     Returns "written", or else "single-lane", "unsupported" or "part-failed" and the caller writes one stream.
     "unsupported" means the sandbox wrote a part as the whole file, so the file must be written again; "part-failed"
     means the upload was not committed, so the target is untouched.
     """
-    lanes = getattr(rpc, "lanes", None)
-    rpcs = lanes(_parallel_read_lane_count(len(data))) if callable(lanes) else [rpc]
-    if len(rpcs) < 2:
+    rpcs = _lanes(rpc, _parallel_read_lane_count(len(data)))
+    if len(rpcs) < 2 and not resumable:
         return "single-lane"
     upload_id = uuid.uuid4().hex
-    ranges = _parallel_read_ranges(len(data), len(rpcs))
     view = memoryview(data)
+    shared = UploadProgress(options)
     stop = threading.Event()
+    failures = []
 
     def chunks(offset: int, end: int) -> Iterable[bytes]:
         for chunk in _write_chunks(view[offset:end]):
@@ -224,33 +293,66 @@ def _write_parallel(rpc, session_id: str, path: str, data: bytes, mode: int) -> 
                 raise _Stopped("another part of the parallel write failed")
             yield chunk
 
-    def write(lane, offset: int, end: int):
+    # Every lane carries the same number of parts.
+    rounds = -(-len(data) // (len(rpcs) * PART_BYTES)) if resumable else 1
+    ranges = _parallel_read_ranges(len(data), len(rpcs) * rounds)
+
+    def write_part(lane, offset, end):
+        return _write_part(
+            lane, session_id, path, view[offset:end],
+            mode=mode, options=options, part=(upload_id, offset, len(data)), shared=shared,
+        )
+
+    def write(lane, index):
         try:
-            return _stream_write(
-                lane, session_id, path, chunks(offset, end), mode=mode, part=(upload_id, offset, len(data))
+            if resumable:
+                results = []
+                for offset, end in ranges[index :: senders]:
+                    if stop.is_set():
+                        break
+                    results.append(write_part(lane, offset, end))
+                return results
+            offset, end = ranges[index]
+            response = _stream_write(
+                lane, session_id, path, chunks(offset, end), mode=mode, options=options,
+                part=(upload_id, offset, len(data)), shared=shared,
             )
-        except BaseException:
+            return [response]
+        except BaseException as err:
+            failures.append(err)  # the first one is the cause; stopping the others makes them fail too
             stop.set()
+            if resumable:
+                shared.stop()
             raise
 
-    with ThreadPoolExecutor(max_workers=len(ranges)) as pool:
-        futures = [pool.submit(write, lane, offset, end) for lane, (offset, end) in zip(rpcs, ranges)]
-        responses, errors = [], []
+    # Two parts per lane keep its connection busy: an idle one restarts slowly behind a congested uplink.
+    senders = min(len(ranges), 2 * len(rpcs))
+    with ThreadPoolExecutor(max_workers=senders) as pool:
+        futures = [pool.submit(write, rpcs[i % len(rpcs)], i) for i in range(senders)]
+        responses = []
+        errors = []
         for future in futures:
             try:
-                responses.append(future.result())
+                responses.extend(future.result())
             except Exception as err:
                 errors.append(err)
     errors = [err for err in errors if not isinstance(err, _Stopped)] or errors
     if errors:
+        stalled = None if resumable else next((err for err in errors if isinstance(err, UploadStalledError)), None)
+        if stalled:
+            raise stalled
+        if resumable:
+            raise failures[0]
         return "unsupported" if _parallel_writes_unavailable(errors[0]) else "part-failed"
-    return _check_parallel_responses(path, upload_id, responses)
+    return _check_parallel_responses(path, upload_id, responses, resumable=resumable)
 
 
 class SandboxFS:
-    def __init__(self, rpc, session_id: str, require_file_user=None) -> None:
+    def __init__(self, rpc, session_id: str, require_file_user=None, *, sandbox=None) -> None:
         self._rpc = rpc
         self._session_id = session_id
+        self._sandbox = sandbox
+        self._options = getattr(sandbox._client, "_upload_options", UploadOptions()) if sandbox else UploadOptions()
         # Refuses a named user before a call when the host would act as the session user; absent in bare tests.
         self._require_file_user = require_file_user
         # Set once this sandbox refused a parallel write, so later large writes use one stream.
@@ -260,31 +362,67 @@ class SandboxFS:
         if user and self._require_file_user is not None:
             self._require_file_user(user)
 
+    def _upload_stat(self, rpc, path, user):
+        stat = getattr(rpc, "stat", None)
+        if stat is None:
+            return pb.StatResponse()
+        request = pb.StatRequest(session_id=self._session_id, path=path, user=user)
+        progress = UploadProgress(self._options)
+        for attempt in range(self._options.retries + 1):
+            try:
+                return progress.call(stat, request)
+            except Exception as err:
+                if attempt == self._options.retries or not retryable(err):
+                    return stat_fallback(err)
+                time.sleep(retry_delay(attempt))
+
+    def _check_expiry(self, err):
+        if not should_refresh_expiry(self._sandbox, err):
+            return
+        rpc = self._sandbox._client._rpc
+        request = pb.GetSessionRequest(session_id=self._session_id)
+        try:
+            response = UploadProgress(self._options, refresh=True).call(rpc.get_session, request)
+            latest = sandbox_info(response.session)
+        except Exception as refresh_err:
+            # Only a missing session proves the expiry.
+            if not isinstance(map_rpc_error(refresh_err), SessionNotFoundError):
+                return
+            latest = None
+        raise_if_expired(self._sandbox, err, latest)
+
     def write_bytes(self, path: str, data: bytes, *, user: str | None = None) -> None:
-        """Write content as ``user`` (the session's default user when omitted); above 32 MiB it is streamed, in parallel parts when the sandbox supports it."""
+        """Write content as the session user or a named user. Files above 32 MiB use streaming."""
         user = user or ""
         self._check_user(user)
-        if len(data) > MAX_UNARY_FILE_BYTES:
-            try:
-                resp = self._rpc.stat(pb.StatRequest(session_id=self._session_id, path=path, user=user))
-            except Exception as err:
-                raise map_rpc_error(err) from err
+        try:
+            rpc = self._rpc
+            if len(data) <= MAX_UNARY_FILE_BYTES:
+                request = pb.WriteFileRequest(session_id=self._session_id, path=path, content=data, user=user)
+                write_file = rpc.write_file
+                progress = UploadProgress(self._options)
+                progress.advance(unacked=len(data))
+                resp = progress.call(write_file, request)
+                ensure_full_write(path, len(data), resp.size_bytes)
+                return
+            resp = self._upload_stat(rpc, path, user)
             mode, parallel = _large_write_target(resp)
-            # Only a server that advertises parts may get them: an older one writes each part as the whole file.
-            # Parallel parts do not carry a user yet, so a named user streams the file in one piece.
-            if parallel and not self._parallel_writes_unavailable and not user:
-                outcome = _write_parallel(self._rpc, self._session_id, path, data, mode)
+            resumable = getattr(resp, "supports_resumable_file_writes", False)
+            if not user and (resumable or parallel and not self._parallel_writes_unavailable):
+                outcome = _write_parallel(rpc, self._session_id, path, data, mode, self._options, resumable)
                 if outcome == "written":
                     return
                 if outcome == "unsupported":
                     self._parallel_writes_unavailable = True
-            self.write_stream(path, _write_chunks(data), mode=mode, user=user)
-            return
-        try:
-            resp = self._rpc.write_file(pb.WriteFileRequest(session_id=self._session_id, path=path, content=data, user=user))
+            _stream_write(
+                rpc, self._session_id, path, _write_chunks(data), mode=mode, user=user, options=self._options,
+            )
         except Exception as err:
-            raise map_write_error(err) from err
-        ensure_full_write(path, len(data), resp.size_bytes)
+            self._check_expiry(err)
+            mapped = map_write_error(err)
+            if mapped is err:
+                raise
+            raise mapped from err
 
     def write_text(self, path: str, text: str, *, encoding: str = "utf-8", user: str | None = None) -> None:
         self.write_bytes(path, text.encode(encoding), user=user)
@@ -347,10 +485,70 @@ class SandboxFS:
     ) -> None:
         """Streams chunks to path as ``user`` (the session's default user when omitted); ``privileged`` writes outside the workdir as root; setuid, setgid and sticky bits are never applied."""
         self._check_user(user)
-        _stream_write(
-            self._rpc, self._session_id, path, chunks, mode=mode, truncate=truncate, sync=sync, privileged=privileged,
-            user=user or "",
-        )
+        try:
+            rpc = self._rpc
+            if truncate and not user and not privileged:
+                stat = self._upload_stat(rpc, path, "")
+                resumable = getattr(stat, "supports_resumable_file_writes", False)
+            else:
+                resumable = False
+            if not resumable:
+                _stream_write(
+                    rpc, self._session_id, path, chunks, mode=mode, truncate=truncate, sync=sync,
+                    privileged=privileged, user=user or "", options=self._options,
+                )
+                return
+            self._stream_parts(rpc, path, chunks, mode=mode, sync=sync)
+        except SourceError as err:
+            if isinstance(err.error, SandboxError):
+                raise err.error
+            raise SandboxError(str(err.error)) from err.error
+        except SandboxError as err:
+            self._check_expiry(err)
+            raise
+
+    def _stream_parts(self, rpc, path: str, chunks: Iterable[bytes], *, mode: int, sync: bool) -> None:
+        upload_id = uuid.uuid4().hex
+        offset = 0
+        shared = UploadProgress(self._options)
+        stopped = threading.Event()
+        parts = buffered_parts(chunks, stopped)
+        lanes = None
+        sending = set()
+
+        def send(lane, data, offset, finish):
+            _write_part(
+                lane, self._session_id, path, data, mode=mode, sync=sync, options=self._options,
+                part=(upload_id, offset, 0), finish=finish, shared=shared,
+            )
+
+        def settle(*source):
+            done, _ = wait([*source, *sending], return_when=FIRST_COMPLETED)
+            for part in done.intersection(sending):
+                sending.remove(part)
+                part.result()
+
+        try:
+            while True:
+                source = submit_blocking(next, parts, None)
+                # Only the parts in flight are timed while the caller's source is awaited.
+                while not source.done():
+                    settle(source)
+                data = source.result() or b""
+                if len(data) < STREAM_PART_BYTES:
+                    while sending:
+                        settle()
+                    send(rpc, data, offset, True)
+                    return
+                lanes = lanes or _lanes(rpc, STREAM_LANES)
+                lane = lanes[offset // STREAM_PART_BYTES % len(lanes)]
+                sending.add(submit_blocking(send, lane, data, offset, False))
+                while len(sending) >= STREAM_PART_BUFFERS - 1:
+                    settle()
+                offset += len(data)
+        finally:
+            stopped.set()
+            shared.stop()
 
     def upload(self, local_path: str | Path, remote_path: str, *, chunk_bytes: int = 1024 * 1024) -> None:
         path = Path(local_path)

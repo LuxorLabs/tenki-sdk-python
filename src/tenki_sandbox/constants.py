@@ -1,6 +1,8 @@
 DEFAULT_BASE_URL = "https://api.luxor.ai"
 DEFAULT_CREATE_TIMEOUT = 180.0
 DEFAULT_EXEC_TIMEOUT = 30.0
+DEFAULT_UPLOAD_IDLE_TIMEOUT = 30.0
+DEFAULT_UPLOAD_RETRIES = 2
 DEFAULT_SNAPSHOT_TIMEOUT = 300.0
 # Snapshot waits retry "not found" this long: a lagging read replica may not have a just-created snapshot yet.
 SNAPSHOT_NOT_FOUND_GRACE = 10.0

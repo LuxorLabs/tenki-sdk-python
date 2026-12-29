@@ -29,7 +29,8 @@ from ..client import (
     build_create_session_request,
     build_issue_ssh_cert_request,
 )
-from ..constants import GATEWAY_URL_ENVS
+from ..constants import DEFAULT_UPLOAD_IDLE_TIMEOUT, DEFAULT_UPLOAD_RETRIES, GATEWAY_URL_ENVS
+from .._upload import UploadOptions
 from .data_plane import warm_data_plane_endpoints
 from ..errors import (
     ContainerImageWaitTimeoutError,
@@ -90,9 +91,12 @@ class AsyncClient:
         base_url: str | None = None,
         gateway_url: str | None = None,
         timeout: float | None = None,
+        upload_idle_timeout: float = DEFAULT_UPLOAD_IDLE_TIMEOUT,
+        upload_retries: int = DEFAULT_UPLOAD_RETRIES,
         warning_handler: WarningHandler | None = default_warning_handler,
         rpc=None,
     ) -> None:
+        self._upload_options = UploadOptions(upload_idle_timeout, upload_retries)
         self.base_url = resolve_base_url(base_url)
         self.gateway_url = resolve_gateway_url(gateway_url, self.base_url)
         self._gateway_explicit = bool((gateway_url or read_env(GATEWAY_URL_ENVS)).strip())

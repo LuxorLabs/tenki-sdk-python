@@ -329,7 +329,12 @@ class GrpcSandboxRPC:
 
             def call(request, *args, **kwargs):
                 timeout = kwargs.pop("timeout", default_timeout)
+                progress = kwargs.pop("_upload_progress", None)
                 try:
+                    if progress is not None:
+                        return progress.wait(method.future(
+                            request, *args, metadata=self._metadata, timeout=timeout, **kwargs
+                        ))
                     return method(
                         request,
                         *args,
@@ -340,6 +345,7 @@ class GrpcSandboxRPC:
                 except Exception as err:
                     raise map_rpc_error(err) from err
 
+            call._accepts_upload_progress = True
             return call
 
         rpc_name = self._ssh_methods.get(name)

@@ -563,6 +563,20 @@ the guest's startup files first, so a `cd` in `~/.bashrc` or `~/.profile` runs
 before your command and wins over `cwd`; use `bash -c` when the directory must
 hold.
 
+## Upload reliability
+
+On supported sandboxes, `fs.upload`, `fs.write_stream`, and `fs.write_bytes` above 32 MiB
+retry interrupted parts within the same upload. This applies to default-user writes that
+replace the file. The sandbox publishes the file once all parts arrive.
+
+The client defaults are `upload_idle_timeout=30` (seconds) and `upload_retries=2` on `Client` or `AsyncClient`.
+Retries wait 0.5 s, then twice as long each time, up to 5 s. Set retries to zero to disable automatic retries. An upload that stops making progress
+while it sends data or waits for the sandbox raises `UploadStalledError`; time spent waiting for your next
+chunk from the source iterator does not count. If the session reaches its lifetime during the upload,
+the SDK reports `UploadSessionExpiredError`. Uploads do not extend the session lifetime.
+While the SDK waits for the sandbox to acknowledge data it has sent, the idle timeout also
+allows for the size of that data, so a slow connection does not count as a stall.
+
 ## Sandbox lifetime
 
 Long-lived sandboxes are a parameter choice at `create()`, not a separate API:
