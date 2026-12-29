@@ -665,21 +665,22 @@ def test_failed_sync_stream_stops_its_requests_and_source():
     rpc = GrpcDataPlaneRPC("http://127.0.0.1:1", credentials, info.id)
     calls = []
     pulled = []
-    refused = Future()
+    lock = threading.Lock()
     stat = pb.SandboxSessionDataPlaneServiceStatResponse(response=pb.StatResponse(supports_resumable_file_writes=True))
     rpc._stub.Stat = Mock()
     rpc._stub.Stat.future.return_value = Future()
     rpc._stub.Stat.future.return_value.set_result(stat)
 
     def start(*args, **kwargs):
-        calls.append(refused if len(calls) == 1 else Future())
-        return calls[-1]
+        with lock:
+            calls.append(Future())
+            if len(calls) == 3:
+                calls[1].set_exception(FakeRPCError("PERMISSION_DENIED"))
+            return calls[-1]
 
     def source():
         for i in range(50):
             pulled.append(i)
-            if len(calls) == 3 and not refused.done():
-                refused.set_exception(FakeRPCError("PERMISSION_DENIED"))
             yield b"x" * STREAM_PART_BYTES
 
     rpc.lanes = lambda count: [rpc]
@@ -692,7 +693,7 @@ def test_failed_sync_stream_stops_its_requests_and_source():
         while not all(call.done() for call in calls) and time.monotonic() < deadline:
             time.sleep(0.01)
         assert all(call.done() for call in calls)
-        assert all(call.cancelled() for call in calls if call is not refused)
+        assert all(call.cancelled() for call in calls if call is not calls[1])
         assert len(pulled) < 50
     finally:
         rpc.close()
