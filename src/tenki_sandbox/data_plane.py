@@ -12,6 +12,7 @@ from google.protobuf.message import Message
 from ._client_metadata import CLIENT_METADATA
 from ._pb import pb
 from ._transport import CHANNEL_OPTIONS, grpc_target
+from .errors import InvalidStateError, SessionTerminatedError
 
 DATA_PLANE_CREDENTIAL_HEADER = "x-tenki-session-cert"
 
@@ -144,18 +145,29 @@ def _rpc_error_message(err) -> str:
 
 def _credential_error_state(err) -> str:
     match = re.search(
-        r"\bstate\s*=\s*([A-Z_]+)\b", _rpc_error_message(err), re.IGNORECASE
+        r"\bstate\s*=\s*([A-Z_]+)(?=[\s)]|$)", _rpc_error_message(err), re.IGNORECASE
     )
     return match.group(1).upper() if match else ""
 
 
 def _credential_error_is_retryable(err: Exception) -> bool:
+    # Its own ``retryable`` means retrying on a fresh session; this one is gone.
+    if isinstance(err, SessionTerminatedError):
+        return False
+    # A paused session needs a foreground operation to resume it.
+    if isinstance(err, InvalidStateError) and _credential_error_state(err) == "PAUSED":
+        return False
     for candidate in (err, getattr(err, "__cause__", None)):
         if isinstance(candidate, grpc.RpcError):
             if candidate.code() != grpc.StatusCode.FAILED_PRECONDITION:
                 return False
             return _credential_error_state(candidate) != "PAUSED"
     return True
+
+
+def _session_may_still_start(err: Exception) -> bool:
+    """A paused or shut down session needs a resume; any other not-running state can still settle on its own."""
+    return isinstance(err, InvalidStateError) and _credential_error_state(err) not in ("PAUSED", "USER_SHUTDOWN")
 
 
 def _is_edge_not_ready(err) -> bool:
@@ -198,6 +210,10 @@ class DataPlaneCredentialManager:
             if self._endpoint != endpoint:
                 return "", False
             return self._credential, True
+
+    def expired(self) -> bool:
+        with self._lock:
+            return self._expires_at is not None and self._expires_at <= datetime.now(timezone.utc)
 
     def adopt_endpoint(self, endpoint: str) -> None:
         """Bind an unbound credential to the first endpoint that resolves."""
@@ -246,9 +262,6 @@ class DataPlaneCredentialManager:
                 # node this manager's rpc no longer targets.
                 self._sandbox._renew_data_plane()
                 return
-            except grpc.RpcError as err:
-                if not _credential_error_is_retryable(err):
-                    return
             except Exception as err:
                 if not _credential_error_is_retryable(err):
                     return

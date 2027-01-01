@@ -4,7 +4,7 @@ import grpc
 from _fakes import _FakeRpc
 
 from tenki_sandbox.data_plane import GrpcDataPlaneRPC, _credential_error_is_retryable
-from tenki_sandbox.errors import InvalidStateError
+from tenki_sandbox.errors import InvalidStateError, SessionTerminatedError
 
 
 def test_sync_credential_error_retryable_classification():
@@ -44,6 +44,9 @@ def test_sync_credential_error_retryable_classification():
         grpc.StatusCode.FAILED_PRECONDITION, "session not RUNNING (state=PAUSED)"
     )
     assert _credential_error_is_retryable(mapped) is False
+    terminated = SessionTerminatedError("session has been terminated")
+    terminated.__cause__ = _FakeRpc(grpc.StatusCode.FAILED_PRECONDITION, "session has been terminated")
+    assert _credential_error_is_retryable(terminated) is False
     assert (
         _credential_error_is_retryable(_FakeRpc(grpc.StatusCode.PERMISSION_DENIED))
         is False

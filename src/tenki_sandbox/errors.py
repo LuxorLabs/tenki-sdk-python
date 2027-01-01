@@ -99,6 +99,10 @@ class UnavailableError(SandboxError):
     retryable = True
 
 
+class _DataPlaneUnavailableError(SandboxError, RuntimeError):
+    """Keep the endpoint failure recognizable through file RPC error mapping."""
+
+
 class CommandTimeoutError(SandboxError):
     pass
 

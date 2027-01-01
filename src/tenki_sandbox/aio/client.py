@@ -94,6 +94,7 @@ class AsyncClient:
         upload_idle_timeout: float = DEFAULT_UPLOAD_IDLE_TIMEOUT,
         upload_retries: int = DEFAULT_UPLOAD_RETRIES,
         warning_handler: WarningHandler | None = default_warning_handler,
+        auto_resume: bool = True,
         rpc=None,
     ) -> None:
         self._upload_options = UploadOptions(upload_idle_timeout, upload_retries)
@@ -115,6 +116,7 @@ class AsyncClient:
             )
         )
         self._warning_handler = warning_handler
+        self._auto_resume = auto_resume
         self.preview_urls = AsyncPreviewUrls(self._rpc)
         self.volumes = AsyncVolumes(self._rpc)
         self.egress_policies = AsyncEgressPolicies(self._rpc)

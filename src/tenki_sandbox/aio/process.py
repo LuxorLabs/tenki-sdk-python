@@ -35,7 +35,7 @@ class _StaticAsyncProcessSandbox:
     def __init__(self, rpc) -> None:
         self._rpc = rpc
 
-    async def _ensure_data_plane(self, *, verify_serving: bool = True):
+    async def _operation_data_plane(self, *, file: bool, user: str | None):
         return self._rpc
 
     def _mark_data_plane_serving(self, rpc) -> None:
@@ -188,10 +188,13 @@ class AsyncProcess:
         )
         proc._sandbox = (
             sandbox
-            if hasattr(sandbox, "_ensure_data_plane")
+            if hasattr(sandbox, "_operation_data_plane")
             else _StaticAsyncProcessSandbox(sandbox)
         )
-        proc._pump_task = asyncio.create_task(proc._pump())
+        rpc = await proc._sandbox._operation_data_plane(file=False, user=user)
+        if rpc is None:
+            raise RuntimeError("sandbox data-plane endpoint unavailable")
+        proc._pump_task = asyncio.create_task(proc._pump(rpc))
         if stdin is not None:
             await proc.write_stdin(stdin)
             await proc.close_stdin()
@@ -264,15 +267,16 @@ class AsyncProcess:
                 return
             yield item
 
-    async def _pump(self) -> None:
+    async def _pump(self, rpc) -> None:
         try:
             loop = asyncio.get_running_loop()
             deadline = loop.time() + _START_TIMEOUT
             attempt = 0
             while True:
-                rpc = await self._sandbox._ensure_data_plane(verify_serving=False)
-                if rpc is None:
-                    raise RuntimeError("sandbox data-plane endpoint unavailable")
+                if attempt:
+                    rpc = await self._sandbox._operation_data_plane(file=False, user=self._user)
+                    if rpc is None:
+                        raise RuntimeError("sandbox data-plane endpoint unavailable")
                 received_response = False
                 refused = False
                 stop_timer = None

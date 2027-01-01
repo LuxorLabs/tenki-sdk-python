@@ -4,9 +4,11 @@ from .github_token import github_injection_credentials
 
 from .injection_credentials import InjectionCredentialInput, InjectionCredentialMetadata, credentials_pb, injection_input, injection_metadata, injection_revision, safe_injection_error
 
+import contextlib
 import dataclasses
 import threading
 import time
+from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
 from typing import Sequence
 
@@ -18,14 +20,16 @@ from ._time import duration, seconds
 from .data_plane import (
     DataPlaneCredentialManager,
     GrpcDataPlaneRPC,
-    _credential_error_is_retryable,
+    _credential_error_state,
     _DataPlaneEndpointHints,
+    _session_may_still_start,
 )
 from .errors import (
     FILE_USER_UNSUPPORTED,
     RUN_AS_USER_UNSUPPORTED,
     CapabilityUnavailableError,
     CommandTimeoutError,
+    InvalidStateError,
     PauseFailedError,
     PauseWaitCancelledError,
     ResumeFailedError,
@@ -35,6 +39,7 @@ from .errors import (
     SessionNotFoundError,
     UnavailableError,
     WaitReadyFailedError,
+    _DataPlaneUnavailableError,
     _SessionTerminalStateError,
     map_fork_error,
     map_rpc_error,
@@ -61,7 +66,7 @@ from .models import (
     StorageMount,
     StorageMountSpec,
 )
-from .process import _DATA_PLANE_READY_TIMEOUT, _validate_max_output_bytes, check_run_user, Process, _rpc_error_message
+from .process import _DATA_PLANE_READY_TIMEOUT, _validate_max_output_bytes, Process, _rpc_error_message
 from .secret_files import RuntimeSecretFile
 from .template_spec import TemplateSpec
 from .warning import (
@@ -71,16 +76,6 @@ from .warning import (
     emit_warnings,
     sandbox_warnings_from_proto,
 )
-
-
-class _SessionRPC:
-    """Defers RPC resolution so fs picks up a data plane bootstrapped after init."""
-
-    def __init__(self, sandbox: "Sandbox") -> None:
-        self._sandbox = sandbox
-
-    def __getattr__(self, name: str):
-        return getattr(self._sandbox._session_rpc, name)
 
 
 class Sandbox:
@@ -102,6 +97,7 @@ class Sandbox:
         self._detached = False
         self._data_plane_endpoint_hints = _DataPlaneEndpointHints()
         self._data_plane_lock = threading.RLock()
+        self._operation_credential: Future | None = None
         self._data_plane_credentials = None
         # The current credential's word that the sandbox's host honours a named exec user.
         self._run_as_user_supported = False
@@ -115,6 +111,9 @@ class Sandbox:
         # close revives both the renewal thread and a pooled channel for a
         # session that is already terminated.
         self._data_plane_closed = False
+        self._data_plane_generation = 0
+        self._credential_lookup = 0
+        self._applied_lookup = 0
         # _close_lock serializes close() so concurrent callers issue one
         # TerminateSession; _close_done short-circuits every call after the
         # first that succeeds, while a failed close stays retryable.
@@ -124,7 +123,7 @@ class Sandbox:
         self._apply_data_plane_response(
             data_plane_endpoint, data_plane_credential, data_plane_route_status
         )
-        self.fs = SandboxFS(_SessionRPC(self), info.id, self._require_file_user, sandbox=self)
+        self.fs = SandboxFS(None, info.id, self._file_rpc, sandbox=self)
         self.git = SandboxGit(self)
 
     @property
@@ -138,18 +137,30 @@ class Sandbox:
         route_status=None,
         *,
         from_hint: bool = False,
+        generation: int | None = None,
+        lookup: int = 0,
     ) -> None:
         if route_status == pb.DATA_PLANE_ROUTE_STATUS_FAILED:
             return
-        if credential is not None:
-            self._run_as_user_supported = bool(credential.run_as_user_supported)
-            self._file_user_supported = bool(credential.file_user_supported)
         endpoint = (endpoint or "").strip()
         with self._data_plane_lock:
             # A terminated sandbox must not acquire a transport or a renewal
             # thread, however late the response that got here.
             if self._data_plane_closed:
                 return
+            if generation is not None and generation != self._data_plane_generation:
+                return
+            if lookup:
+                if lookup < self._applied_lookup:
+                    return
+                # Only a usable answer supersedes older lookups, as in the Go SDK.
+                if credential is not None and not (
+                    route_status == pb.DATA_PLANE_ROUTE_STATUS_NOT_READY and not endpoint
+                ):
+                    self._applied_lookup = lookup
+            if credential is not None:
+                self._run_as_user_supported = bool(credential.run_as_user_supported)
+                self._file_user_supported = bool(credential.file_user_supported)
             if credential is not None and self._data_plane_credentials is None:
                 self._data_plane_credentials = DataPlaneCredentialManager(
                     self, credential, endpoint
@@ -213,6 +224,70 @@ class Sandbox:
 
         threading.Thread(target=_warm, name="tenki-dp-warm", daemon=True).start()
 
+    def _operation_data_plane(self, *, file: bool, user: str | None = None):
+        # A named follower keeps waiting until a placement check has run; a plain bootstrap it joined is not one.
+        followup = False
+        while True:
+            with self._data_plane_lock:
+                if self._data_plane_closed:
+                    raise RuntimeError("sandbox session handle closed or released")
+                refresh = bool(user) and not (self._file_user_supported if file else self._run_as_user_supported)
+                if followup and not refresh:
+                    break
+                pending = self._operation_credential
+                owner = pending is None
+                if owner:
+                    if not refresh and self._data_plane_rpc is not None and not self._credential_stale():
+                        break
+                    pending = self._operation_credential = Future()
+            if owner:
+                try:
+                    try:
+                        refreshed = self._bootstrap_operation(refresh)
+                    finally:
+                        # Clear the slot before reporting, so a caller that retries starts its own lookup.
+                        with self._data_plane_lock:
+                            self._operation_credential = None
+                except BaseException as err:
+                    pending.set_exception(err)
+                    raise
+                pending.set_result(refreshed)
+                break
+            refreshed = pending.result()
+            if refreshed or not user:
+                break
+            followup = True
+        with self._data_plane_lock:
+            if self._data_plane_closed:
+                raise RuntimeError("sandbox session handle closed or released")
+            rpc = None
+            if self._data_plane_rpc is not None:
+                rpc = self._ensure_data_plane(verify_serving=file)
+            if rpc is None:
+                raise _DataPlaneUnavailableError("sandbox data-plane endpoint unavailable")
+            if user:
+                if file and not self._file_user_supported:
+                    raise CapabilityUnavailableError(FILE_USER_UNSUPPORTED, primitive="file")
+                if not file and not self._run_as_user_supported:
+                    raise CapabilityUnavailableError(RUN_AS_USER_UNSUPPORTED, primitive="run")
+            return rpc
+
+    def _bootstrap_operation(self, refresh: bool) -> bool:
+        """Return whether this lookup counts as a named caller's check of the placed host."""
+        try:
+            if not refresh and self._data_plane_rpc is not None:
+                self._ensure_data_plane(verify_serving=False)
+                if self._data_plane_rpc is not None:
+                    return False
+            self._renew_placed_credential()
+            return refresh
+        except InvalidStateError as err:
+            if not self._client._auto_resume or _credential_error_state(err) != "PAUSED":
+                raise
+        self._resume(async_=False, automatic=True)
+        self._renew_placed_credential()
+        return True
+
     def _ensure_data_plane(self, *, verify_serving: bool = True):
         # CreateSessionResponse returns the endpoint empty pre-provision; bootstrap
         # via CreateSessionCredential on first data-plane use (mirrors the Go SDK).
@@ -233,8 +308,8 @@ class Sandbox:
                     return None
                 if self._data_plane_rpc is None:
                     self._apply_data_plane_response(endpoint, from_hint=True)
-            elif self._credential_bound_elsewhere():
-                # The session moved to another host after its credential was issued.
+            elif self._credential_stale():
+                # The session moved to another host, or background renewal could not run before the credential expired.
                 self._renew_data_plane()
                 if self._credential_bound_elsewhere():
                     return None
@@ -257,6 +332,11 @@ class Sandbox:
                 self._data_plane_verified = True
             return self._data_plane_rpc
 
+    def _credential_stale(self) -> bool:
+        return self._credential_bound_elsewhere() or (
+            self._data_plane_credentials is not None and self._data_plane_credentials.expired()
+        )
+
     def _credential_bound_elsewhere(self) -> bool:
         if self._data_plane_rpc is None or self._data_plane_credentials is None:
             return False
@@ -265,41 +345,33 @@ class Sandbox:
         )
         return not bound
 
-    def _require_run_as_user(self) -> None:
-        self._require_host_support("_run_as_user_supported", RUN_AS_USER_UNSUPPORTED, "run")
+    def _file_rpc(self, user: str | None = None):
+        return self._operation_data_plane(file=True, user=user)
 
-    def _require_file_user(self, user: str | None) -> None:
-        """Refuses a file call that names a user when the host would act on it as the session user."""
-        if user:
-            self._require_host_support("_file_user_supported", FILE_USER_UNSUPPORTED, "file")
-
-    def _require_host_support(self, flag: str, message: str, primitive: str) -> None:
-        """Refuses a named user before anything runs when the host would ignore it.
-
-        A credential minted before placement says no, so it renews, waiting out a session that is still being placed
-        (an error the engine marks retryable, or a NOT_READY route) the way the Go and TypeScript SDKs do.
-        """
-        if self._data_plane_closed:
-            raise RuntimeError("sandbox session handle closed or released")
-        if getattr(self, flag):
-            return
+    def _renew_placed_credential(self) -> None:
+        """Wait for a placed host, including while the session is not running yet."""
         deadline = time.monotonic() + _DATA_PLANE_READY_TIMEOUT
         attempt = 0
         while True:
+            if self._data_plane_closed:
+                raise RuntimeError("sandbox session handle closed or released")
+            generation = self._data_plane_generation
             try:
                 resp = self._renew_data_plane_response()
             except Exception as err:
                 remaining = deadline - time.monotonic()
-                if remaining <= 0 or not _credential_error_is_retryable(err):
+                if remaining <= 0 or not _session_may_still_start(err):
                     raise
             else:
                 if self._data_plane_closed:
                     raise RuntimeError("sandbox session handle closed or released")
-                if getattr(self, flag):
-                    return
+                if generation != self._data_plane_generation:
+                    if time.monotonic() >= deadline:
+                        raise _DataPlaneUnavailableError("sandbox data-plane endpoint unavailable after waiting for placement")
+                    continue
                 status = resp.route_status if resp is not None else pb.DATA_PLANE_ROUTE_STATUS_UNSPECIFIED
                 if status == pb.DATA_PLANE_ROUTE_STATUS_FAILED:
-                    raise RuntimeError(
+                    raise _DataPlaneUnavailableError(
                         "sandbox data-plane endpoint unavailable "
                         f"(route status {pb.DataPlaneRouteStatus.Name(status)})"
                     )
@@ -309,10 +381,10 @@ class Sandbox:
                     and not resp.data_plane_endpoint.strip()
                 )
                 if not placing:
-                    raise CapabilityUnavailableError(message, primitive=primitive)
+                    return
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise RuntimeError(
+                    raise _DataPlaneUnavailableError(
                         "sandbox data-plane endpoint unavailable "
                         f"(route status {pb.DataPlaneRouteStatus.Name(status)} after waiting for placement)"
                     )
@@ -320,7 +392,11 @@ class Sandbox:
             time.sleep(min(0.05 * attempt, 0.75, max(remaining, 0)))
 
     def _renew_data_plane_response(self):
-        """Mints a credential and applies it; None when the client has no credential RPC."""
+        """Return the applied response, or None for an obsolete lookup or missing credential RPC."""
+        with self._data_plane_lock:
+            generation = self._data_plane_generation
+            self._credential_lookup += 1
+            lookup = self._credential_lookup
         try:
             resp = self._client._rpc.create_session_credential(
                 pb.CreateSessionCredentialRequest(session_id=self.id)
@@ -328,12 +404,22 @@ class Sandbox:
         except AttributeError:
             return None
         except Exception as err:
-            raise map_rpc_error(err) from err
+            mapped = map_rpc_error(err)
+            if isinstance(mapped, InvalidStateError) and _credential_error_state(mapped) == "PAUSED":
+                if not self._reset_data_plane(generation=generation, lookup=lookup):
+                    return None
+            if mapped is err:
+                raise
+            raise mapped from err
         self._apply_data_plane_response(
             resp.data_plane_endpoint.strip(),
             resp.credential if resp.HasField("credential") else None,
             resp.route_status,
+            generation=generation,
+            lookup=lookup,
         )
+        if generation != self._data_plane_generation or lookup < self._applied_lookup:
+            return None
         return resp
 
     def _renew_data_plane(self) -> str:
@@ -364,17 +450,41 @@ class Sandbox:
                 return
             self._renew_data_plane()
 
-    def _reset_data_plane(self) -> None:
+    def _reset_data_plane(
+        self, *, generation: int | None = None, lookup: int = 0,
+        info: SandboxInfo | None = None, automatic: bool = False,
+    ) -> bool:
         with self._data_plane_lock:
+            if generation is not None and generation != self._data_plane_generation:
+                return False
+            if lookup and lookup < self._applied_lookup:
+                return False
+            if automatic and self._data_plane_closed:
+                raise RuntimeError("sandbox session handle closed or released")
+            if info is not None:
+                self._info = info
+            self._data_plane_generation += 1
             if self._data_plane_credentials is not None:
                 self._data_plane_credentials.stop()
                 self._data_plane_credentials = None
             if self._data_plane_rpc is not None:
                 self._data_plane_rpc.close()
                 self._data_plane_rpc = None
+            self._run_as_user_supported = False
+            self._file_user_supported = False
             self._data_plane_endpoint_hints.clear()
             self._data_plane_verified = False
             self._data_plane_from_hint = False
+            self._data_plane_warm_started = False
+            return True
+
+    def _apply_update(self, info: SandboxInfo, generation: int) -> None:
+        if info.state != "PAUSED":
+            self._info = info
+        elif not self._reset_data_plane(generation=generation, info=info):
+            # The response crossed a reset, so it may predate a resume. The write landed, so a failed read must not make the caller repeat it.
+            with contextlib.suppress(Exception):
+                self.refresh()
 
     @classmethod
     def create(
@@ -388,6 +498,7 @@ class Sandbox:
         upload_idle_timeout: float = DEFAULT_UPLOAD_IDLE_TIMEOUT,
         upload_retries: int = DEFAULT_UPLOAD_RETRIES,
         warning_handler: WarningHandler | None = default_warning_handler,
+        auto_resume: bool = True,
         workspace_id: str | None = None,
         name: str | None = None,
         wait: bool = True,
@@ -453,6 +564,7 @@ class Sandbox:
             upload_idle_timeout=upload_idle_timeout,
             upload_retries=upload_retries,
             warning_handler=warning_handler,
+            auto_resume=auto_resume,
         )
         try:
             return client.create(
@@ -576,7 +688,15 @@ class Sandbox:
         self._detached = True
 
     def refresh(self) -> SandboxInfo:
-        self._info = self._client.get(self.id).info
+        generation = self._data_plane_generation
+        info = self._client.get(self.id).info
+        # A PAUSED read that crossed a reset may predate a resume, so confirm it before retiring the live host.
+        if info.state == "PAUSED" and generation != self._data_plane_generation:
+            info = self._client.get(self.id).info
+        if info.state == "PAUSED":
+            self._reset_data_plane(info=info)
+        else:
+            self._info = info
         return self._info
 
     def metrics(self, *, window: float | int | object | None = None) -> SessionMetrics:
@@ -598,15 +718,24 @@ class Sandbox:
         self._wait_ready_poll(max(0, deadline - time.monotonic()))
 
     def _wait_ready_stream(self, timeout: float) -> None:
+        generation = self._data_plane_generation
         for resp in self._client._rpc.wait_session(
             pb.WaitSessionRequest(session_id=self.id), timeout=timeout
         ):
-            self._info = sandbox_info(resp.session)
+            info = sandbox_info(resp.session)
+            if info.state == "PAUSED":
+                self._reset_data_plane(generation=generation, info=info)
+                raise _WaitStreamEndedError("sandbox paused while waiting for readiness")
             self._apply_data_plane_response(
                 resp.data_plane_endpoint,
                 resp.credential if resp.HasField("credential") else None,
                 resp.route_status,
+                generation=generation,
             )
+            with self._data_plane_lock:
+                if generation != self._data_plane_generation:
+                    raise _WaitStreamEndedError("sandbox changed host while waiting for readiness")
+                self._info = info
             if self.state == "RUNNING":
                 return
             if self.state in {"TERMINATING", "TERMINATED"}:
@@ -760,13 +889,6 @@ class Sandbox:
         max_output_bytes: int | None = None,
         with_secrets: bool = False,
     ) -> Process:
-        _validate_max_output_bytes(max_output_bytes)
-        check_run_user(user, privileged)
-        if user:
-            self._require_run_as_user()
-        rpc = self._ensure_data_plane(verify_serving=False)
-        if rpc is None:
-            raise RuntimeError("sandbox data-plane endpoint unavailable")
         return Process(
             self,
             self.id,
@@ -907,10 +1029,11 @@ class Sandbox:
             if sticky is None:
                 raise ValueError("sticky must be set when max_duration is provided")
             req.max_duration.CopyFrom(max_duration_proto)
+        generation = self._data_plane_generation
         try:
             resp = self._client._rpc.update_session(req)
             if resp.session:
-                self._info = sandbox_info(resp.session)
+                self._apply_update(sandbox_info(resp.session), generation)
             warnings = sandbox_warnings_from_proto(resp.warnings)
             self.warnings = warnings
             emit_warnings(warnings, self._client._warning_handler, stacklevel=4)
@@ -1000,10 +1123,10 @@ class Sandbox:
         setattr(req, "async", async_)
         try:
             resp = self._client._rpc.pause_session(req)
-            self._info = sandbox_info(resp.session)
+            info = sandbox_info(resp.session)
         except Exception as err:
             raise map_rpc_error(err) from err
-        self._reset_data_plane()
+        self._reset_data_plane(info=info)
 
     def resume(self) -> None:
         """Resume and return once the sandbox is RUNNING; joins a resume already in flight.
@@ -1011,21 +1134,22 @@ class Sandbox:
         Raises ResumeWaitTimeoutError if the client timeout passes first; the resume may still land.
         Retries UnavailableError, such as a paused source still being torn down, for up to 60s.
         """
-        self._resume(async_=False)
+        self._resume(async_=False, automatic=False)
 
     def resume_async(self) -> None:
         """Return once the resume is accepted; use wait_resumed to observe RUNNING."""
-        self._resume(async_=True)
+        self._resume(async_=True, automatic=False)
 
-    def _resume(self, *, async_: bool) -> None:
+    def _resume(self, *, async_: bool, automatic: bool) -> None:
         req = pb.ResumeSessionRequest(session_id=self.id)
         setattr(req, "async", async_)
         deadline = time.monotonic() + _RESUME_RETRY_BUDGET
         delay = _RESUME_RETRY_INITIAL_DELAY
         while True:
+            if automatic and self._data_plane_closed:
+                raise RuntimeError("sandbox session handle closed or released")
             try:
                 resp = self._client._rpc.resume_session(req)
-                self._info = sandbox_info(resp.session)
                 break
             except Exception as err:
                 mapped = map_rpc_error(err)
@@ -1040,8 +1164,8 @@ class Sandbox:
                     raise mapped from err
                 time.sleep(min(delay, remaining))
                 delay = min(delay * 2, _RESUME_RETRY_MAX_DELAY)
-        # The session may resume on a different host; re-bootstrap on next use.
-        self._reset_data_plane()
+        # A resume may move the session to a different host.
+        self._reset_data_plane(info=sandbox_info(resp.session), automatic=automatic)
 
     def fork(
         self, *, count: int = 1, name_prefix: str | None = None, wait: bool = False
@@ -1062,11 +1186,12 @@ class Sandbox:
 
     def extend(self, additional: float | int | object) -> None:
         dur = duration(additional)
+        generation = self._data_plane_generation
         try:
             resp = self._client._rpc.extend_session(
                 pb.ExtendSessionRequest(session_id=self.id, additional_duration=dur)
             )
-            self._info = sandbox_info(resp.session)
+            self._apply_update(sandbox_info(resp.session), generation)
         except Exception as err:
             raise map_rpc_error(err) from err
 

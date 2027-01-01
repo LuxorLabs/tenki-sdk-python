@@ -386,9 +386,7 @@ def test_write_stream_early_rpc_error_wins_over_stream_closed():
 
 
 def test_stat_missing_path_raises_file_not_found():
-    rpc = FakeRPC()
-    client = Client(rpc=rpc)
-    sandbox = client.create(workspace_id="ws-1", wait=False)
+    sandbox = create_test_sandbox(FakeRPC())
 
     with pytest.raises(errors.FileNotFoundError):
         sandbox.fs.stat("/workspace/missing.txt")

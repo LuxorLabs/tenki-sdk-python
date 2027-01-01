@@ -101,6 +101,7 @@ class Client:
         upload_idle_timeout: float = DEFAULT_UPLOAD_IDLE_TIMEOUT,
         upload_retries: int = DEFAULT_UPLOAD_RETRIES,
         warning_handler: WarningHandler | None = default_warning_handler,
+        auto_resume: bool = True,
         rpc=None,
     ) -> None:
         self._upload_options = UploadOptions(upload_idle_timeout, upload_retries)
@@ -122,6 +123,7 @@ class Client:
             )
         )
         self._warning_handler = warning_handler
+        self._auto_resume = auto_resume
         self.preview_urls = PreviewUrls(self._rpc)
         self.volumes = Volumes(self._rpc)
         self.egress_policies = EgressPolicies(self._rpc)

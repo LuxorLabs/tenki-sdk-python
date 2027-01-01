@@ -35,6 +35,7 @@ from tenki_sandbox import (
     SandboxError,
     TemplateRuntimeFailedError,
     UnauthorizedError,
+    UnavailableError,
     VolumeDetachWaitTimeoutError,
 )
 from tenki_sandbox._pagination import advance_page_token
@@ -185,6 +186,9 @@ def test_ensure_data_plane_discards_rpc_after_serving_failure():
 
         def current_for(self, _endpoint):
             return "", True
+
+        def expired(self):
+            return False
 
         def stop(self):
             self.stopped = True
@@ -716,7 +720,7 @@ async def test_async_verify_serving_discards_failed_rpc():
     sandbox._data_plane_rpc = data_plane
     sandbox._data_plane_credentials = credentials
 
-    with pytest.raises(AsyncRPCError):
+    with pytest.raises(UnavailableError):
         await sandbox._verify_serving()
 
     assert data_plane.closed is True

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import threading
 from datetime import datetime, timezone
 
@@ -12,6 +11,7 @@ from .._transport import CHANNEL_OPTIONS, grpc_target
 from ..data_plane import (
     DATA_PLANE_CREDENTIAL_HEADER,
     _authorize_data_plane_request,
+    _credential_error_is_retryable,
     _is_edge_not_ready,
     _unwrap_field,
     _validate_request_session,
@@ -148,42 +148,6 @@ def warm_data_plane_endpoints(endpoints) -> None:
         task.add_done_callback(_warm_tasks.discard)
 
 
-def _rpc_error_message(err) -> str:
-    details = getattr(err, "details", None)
-    if callable(details):
-        try:
-            return str(details())
-        except Exception:
-            pass
-    return str(err)
-
-
-def _credential_error_state(err) -> str:
-    match = re.search(
-        r"\bstate\s*=\s*([A-Z_]+)\b", _rpc_error_message(err), re.IGNORECASE
-    )
-    return match.group(1).upper() if match else ""
-
-
-def _credential_error_is_retryable(err: Exception) -> bool:
-    """Whether a CreateSessionCredential failure is worth retrying.
-
-    Mirrors the sync manager: retry only FAILED_PRECONDITION (the session is
-    still provisioning / edge not ready) and non-gRPC transients; treat every
-    other gRPC status (PermissionDenied, Unauthenticated, NotFound, ...) as
-    permanent so we don't hammer the endpoint forever. The async transport maps
-    errors, so the original AioRpcError is the mapped exception's __cause__.
-    """
-    import grpc
-
-    for candidate in (err, getattr(err, "__cause__", None)):
-        if isinstance(candidate, grpc.aio.AioRpcError):
-            if candidate.code() != grpc.StatusCode.FAILED_PRECONDITION:
-                return False
-            return _credential_error_state(candidate) != "PAUSED"
-    return True  # non-gRPC / unmapped — retry, matching sync's `except Exception: pass`
-
-
 class AsyncDataPlaneCredentialManager:
     """Async twin of DataPlaneCredentialManager — renews via an asyncio task."""
 
@@ -210,6 +174,9 @@ class AsyncDataPlaneCredentialManager:
             return "", False
         return self._credential, True
 
+    def expired(self) -> bool:
+        return self._expires_at is not None and self._expires_at <= datetime.now(timezone.utc)
+
     def adopt_endpoint(self, endpoint: str) -> None:
         """Bind an unbound credential to the first endpoint that resolves."""
         if self._credential and not self._endpoint:
@@ -232,7 +199,8 @@ class AsyncDataPlaneCredentialManager:
     def stop(self) -> None:
         self._stopped = True
         if self._task is not None:
-            self._task.cancel()
+            if self._task is not asyncio.current_task():
+                self._task.cancel()
             self._task = None
 
     def ensure_scheduled(self) -> None:

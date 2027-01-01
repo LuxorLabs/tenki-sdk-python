@@ -146,7 +146,7 @@ class _StaticProcessSandbox:
     def __init__(self, rpc) -> None:
         self._rpc = rpc
 
-    def _ensure_data_plane(self, *, verify_serving: bool = True):
+    def _operation_data_plane(self, *, file: bool, user: str | None):
         return self._rpc
 
     def _mark_data_plane_serving(self, rpc) -> None:
@@ -330,10 +330,13 @@ class Process:
 
         self._sandbox = (
             sandbox
-            if hasattr(sandbox, "_ensure_data_plane")
+            if hasattr(sandbox, "_operation_data_plane")
             else _StaticProcessSandbox(sandbox)
         )
-        self._thread = threading.Thread(target=self._pump, daemon=True)
+        rpc = self._sandbox._operation_data_plane(file=False, user=user)
+        if rpc is None:
+            raise RuntimeError("sandbox data-plane endpoint unavailable")
+        self._thread = threading.Thread(target=self._pump, args=(rpc,), daemon=True)
         self._thread.start()
         if stdin is not None:
             self.write_stdin(stdin)
@@ -396,14 +399,15 @@ class Process:
                 return
             yield item
 
-    def _pump(self) -> None:
+    def _pump(self, rpc) -> None:
         try:
             deadline = time.monotonic() + _RUN_ESTABLISHMENT_TIMEOUT
             attempt = 0
             while True:
-                rpc = self._sandbox._ensure_data_plane(verify_serving=False)
-                if rpc is None:
-                    raise RuntimeError("sandbox data-plane endpoint unavailable")
+                if attempt:
+                    rpc = self._sandbox._operation_data_plane(file=False, user=self._user)
+                    if rpc is None:
+                        raise RuntimeError("sandbox data-plane endpoint unavailable")
                 received_response = False
                 refused = False
                 stop_timer = None

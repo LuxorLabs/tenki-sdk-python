@@ -348,25 +348,23 @@ def _write_parallel(
 
 
 class SandboxFS:
-    def __init__(self, rpc, session_id: str, require_file_user=None, *, sandbox=None) -> None:
+    def __init__(self, rpc, session_id: str, resolve_rpc=None, *, sandbox=None) -> None:
         self._rpc = rpc
         self._session_id = session_id
         self._sandbox = sandbox
         self._options = getattr(sandbox._client, "_upload_options", UploadOptions()) if sandbox else UploadOptions()
-        # Refuses a named user before a call when the host would act as the session user; absent in bare tests.
-        self._require_file_user = require_file_user
+        # Resolved per call so fs picks up a data plane bootstrapped or resumed after init; absent in bare tests.
+        self._resolve_rpc = resolve_rpc
         # Set once this sandbox refused a parallel write, so later large writes use one stream.
         self._parallel_writes_unavailable = False
 
-    def _check_user(self, user: str | None) -> None:
-        if user and self._require_file_user is not None:
-            self._require_file_user(user)
+    def _file_rpc(self, user: str | None):
+        return self._rpc if self._resolve_rpc is None else self._resolve_rpc(user)
 
-    def _upload_stat(self, rpc, path, user):
+    def _upload_stat(self, rpc, request):
         stat = getattr(rpc, "stat", None)
         if stat is None:
             return pb.StatResponse()
-        request = pb.StatRequest(session_id=self._session_id, path=path, user=user)
         progress = UploadProgress(self._options)
         for attempt in range(self._options.retries + 1):
             try:
@@ -394,18 +392,19 @@ class SandboxFS:
     def write_bytes(self, path: str, data: bytes, *, user: str | None = None) -> None:
         """Write content as the session user or a named user. Files above 32 MiB use streaming."""
         user = user or ""
-        self._check_user(user)
         try:
-            rpc = self._rpc
             if len(data) <= MAX_UNARY_FILE_BYTES:
                 request = pb.WriteFileRequest(session_id=self._session_id, path=path, content=data, user=user)
+                rpc = self._file_rpc(user)
                 write_file = rpc.write_file
                 progress = UploadProgress(self._options)
                 progress.advance(unacked=len(data))
                 resp = progress.call(write_file, request)
                 ensure_full_write(path, len(data), resp.size_bytes)
                 return
-            resp = self._upload_stat(rpc, path, user)
+            request = pb.StatRequest(session_id=self._session_id, path=path, user=user)
+            rpc = self._file_rpc(user)
+            resp = self._upload_stat(rpc, request)
             mode, parallel = _large_write_target(resp)
             resumable = getattr(resp, "supports_resumable_file_writes", False)
             if not user and (resumable or parallel and not self._parallel_writes_unavailable):
@@ -430,16 +429,17 @@ class SandboxFS:
     def read_bytes(self, path: str, *, user: str | None = None) -> bytes:
         """Read a file as ``user`` (the session's default user when omitted); above 32 MiB it is read over ``read_stream``."""
         user = user or ""
-        self._check_user(user)
         try:
-            resp = self._rpc.read_file(pb.ReadFileRequest(session_id=self._session_id, path=path, user=user))
+            req = pb.ReadFileRequest(session_id=self._session_id, path=path, user=user)
+            rpc = self._file_rpc(user)
+            resp = rpc.read_file(req)
             return bytes(resp.content)
         except Exception as err:
             mapped = map_rpc_error(err)
             if not isinstance(mapped, FileTooLargeError):
                 raise mapped from err
         if _parallel_read_size_ok(mapped.size_bytes) and not user:
-            content = _read_parallel(self._rpc, self._session_id, path, mapped.size_bytes)
+            content = _read_parallel(rpc, self._session_id, path, mapped.size_bytes)
             if content is not None:
                 return content
         return b"".join(self.read_stream(path, user=user))
@@ -450,8 +450,6 @@ class SandboxFS:
     def read_stream(
         self, path: str, *, offset: int = 0, length: int = 0, chunk_bytes: int = 0, user: str | None = None
     ) -> Iterable[bytes]:
-        # Refuses a named user when called, not when the first chunk is pulled.
-        self._check_user(user)
         req = pb.ReadFileStreamRequest(
             session_id=self._session_id,
             path=path,
@@ -460,11 +458,15 @@ class SandboxFS:
             chunk_bytes=chunk_bytes,
             user=user or "",
         )
+        # Reject unsupported named users before returning the iterator.
+        if user:
+            self._file_rpc(user)
         return self._read_stream_frames(req)
 
     def _read_stream_frames(self, req) -> Iterator[bytes]:
         try:
-            for frame in self._rpc.read_file_stream(req):
+            # A pause between obtaining and consuming the iterator can change the host.
+            for frame in self._file_rpc(req.user).read_file_stream(req):
                 if frame.data:
                     yield bytes(frame.data)
                 if frame.eof:
@@ -484,11 +486,15 @@ class SandboxFS:
         user: str | None = None,
     ) -> None:
         """Streams chunks to path as ``user`` (the session's default user when omitted); ``privileged`` writes outside the workdir as root; setuid, setgid and sticky bits are never applied."""
-        self._check_user(user)
+        # Reject invalid input before a paused sandbox resumes for it.
+        pb.WriteFileStreamStart(
+            session_id=self._session_id, path=path, mode=mode, truncate=truncate,
+            sync=sync, privileged=privileged, user=user or "",
+        )
         try:
-            rpc = self._rpc
+            rpc = self._file_rpc(user)
             if truncate and not user and not privileged:
-                stat = self._upload_stat(rpc, path, "")
+                stat = self._upload_stat(rpc, pb.StatRequest(session_id=self._session_id, path=path))
                 resumable = getattr(stat, "supports_resumable_file_writes", False)
             else:
                 resumable = False
@@ -570,9 +576,10 @@ class SandboxFS:
                 handle.write(chunk)
 
     def stat(self, path: str, *, user: str | None = None) -> FileInfo:
-        self._check_user(user)
         try:
-            resp = self._rpc.stat(pb.StatRequest(session_id=self._session_id, path=path, user=user or ""))
+            req = pb.StatRequest(session_id=self._session_id, path=path, user=user or "")
+            rpc = self._file_rpc(user)
+            resp = rpc.stat(req)
         except Exception as err:
             raise map_rpc_error(err) from err
         if not resp.exists:
@@ -580,25 +587,26 @@ class SandboxFS:
         return file_info(path, resp)
 
     def mkdir(self, path: str, *, recursive: bool = True, mode: int = 0o755, user: str | None = None) -> None:
-        self._check_user(user)
         try:
-            self._rpc.mkdir(pb.MkdirRequest(session_id=self._session_id, path=path, recursive=recursive, mode=mode, user=user or ""))
+            req = pb.MkdirRequest(session_id=self._session_id, path=path, recursive=recursive, mode=mode, user=user or "")
+            rpc = self._file_rpc(user)
+            rpc.mkdir(req)
         except Exception as err:
             raise map_rpc_error(err) from err
 
     def remove(self, path: str, *, recursive: bool = True, user: str | None = None) -> None:
-        self._check_user(user)
         try:
-            self._rpc.remove(pb.RemoveRequest(session_id=self._session_id, path=path, recursive=recursive, user=user or ""))
+            req = pb.RemoveRequest(session_id=self._session_id, path=path, recursive=recursive, user=user or "")
+            rpc = self._file_rpc(user)
+            rpc.remove(req)
         except Exception as err:
             raise map_rpc_error(err) from err
 
     def list(self, path: str, *, include_hidden: bool = False, user: str | None = None) -> list[FileInfo]:
-        self._check_user(user)
         try:
-            resp = self._rpc.list(
-                pb.ListRequest(session_id=self._session_id, path=path, include_hidden=include_hidden, user=user or "")
-            )
+            req = pb.ListRequest(session_id=self._session_id, path=path, include_hidden=include_hidden, user=user or "")
+            rpc = self._file_rpc(user)
+            resp = rpc.list(req)
             return [
                 FileInfo(
                     path=entry.name,

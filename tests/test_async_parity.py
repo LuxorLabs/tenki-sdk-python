@@ -94,6 +94,7 @@ CLIENT_CONNECT_PARAMS = {
     "upload_idle_timeout",
     "upload_retries",
     "warning_handler",
+    "auto_resume",
 }
 
 

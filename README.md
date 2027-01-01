@@ -104,6 +104,11 @@ The server may reject options from later milestones, including wake-on-connect a
 
 ## Durable pause
 
+File operations and commands (`exec`, `start`, and `shell`) automatically resume a paused sandbox before they start.
+Concurrent calls on the same sandbox share the resume. Resuming restarts compute billing.
+Pass `auto_resume=False` to `Client`, `AsyncClient`, `Sandbox.create`, or `AsyncSandbox.create` to keep the paused-state error.
+If another client pauses the sandbox, call `sb.refresh()` or get a fresh handle with `client.get(sb.id)` before using it.
+
 `pause()` returns once the sandbox is `PAUSED`: the memory checkpoint is on the host and the RBD rootfs image is finalized.
 Ceph and R2 replication continue in the background after it returns.
 It requests the pause asynchronously and polls like `wait_paused()` for up to 180 seconds, raising `PauseFailedError` if a verified rollback restores `RUNNING`.

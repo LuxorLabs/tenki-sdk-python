@@ -204,11 +204,17 @@ class AsyncUploadRPC(UploadRPC):
             self.finished.set()
 
 
+def bind_data_plane(sandbox, rpc):
+    sandbox._data_plane_rpc = rpc
+    sandbox._data_plane_verified = True
+    return sandbox
+
+
 def upload_fs(sdk, info=None, **options):
     rpc = AsyncUploadRPC() if sdk.asynchronous else UploadRPC()
     cls = AsyncSandbox if sdk.asynchronous else Sandbox
     sandbox = cls(sdk.client(rpc=rpc, **options), info or SandboxInfo(id="session-1"))
-    return rpc, sandbox.fs
+    return rpc, bind_data_plane(sandbox, rpc).fs
 
 
 async def test_retries_only_lost_part_and_finish_ack(sdk, tmp_path):
@@ -316,7 +322,7 @@ async def test_readiness_wait_does_not_consume_idle_timeout(sdk, monkeypatch, op
     rpc, fs = upload_fs(sdk, upload_idle_timeout=1)
     now = 0
 
-    def resolve():
+    def resolve(**_):
         nonlocal now
         now += 2
         return rpc
@@ -371,7 +377,7 @@ def test_sync_grpc_upload_stall_cancels_inflight_future():
     pending = Future()
     rpc._stub.WriteFileStream = Mock()
     rpc._stub.WriteFileStream.future.return_value = pending
-    sandbox = Sandbox(Client(rpc=rpc, upload_idle_timeout=0.05), info)
+    sandbox = bind_data_plane(Sandbox(Client(rpc=rpc, upload_idle_timeout=0.05), info), rpc)
     try:
         with pytest.raises(UploadStalledError):
             sandbox.fs.write_stream("dst", [b"file"], truncate=False)
@@ -688,7 +694,7 @@ def test_failed_sync_stream_stops_its_requests_and_source():
     rpc._stub.WriteFileStream.future.side_effect = start
     try:
         with pytest.raises(PermissionDeniedError):
-            Sandbox(Client(rpc=rpc), info).fs.write_stream("dst", source())
+            bind_data_plane(Sandbox(Client(rpc=rpc), info), rpc).fs.write_stream("dst", source())
         deadline = time.monotonic() + 10
         while not all(call.done() for call in calls) and time.monotonic() < deadline:
             time.sleep(0.01)
@@ -723,7 +729,7 @@ def test_failed_sync_parallel_write_stops_the_other_parts():
     rpc._stub.WriteFileStream.future.side_effect = start
     try:
         with pytest.raises(PermissionDeniedError):
-            Sandbox(Client(rpc=rpc), info).fs.write_bytes("dst", bytes(6 * PART_BYTES))
+            bind_data_plane(Sandbox(Client(rpc=rpc), info), rpc).fs.write_bytes("dst", bytes(6 * PART_BYTES))
         assert len(calls) == 4
         assert all(call.cancelled() for call in calls[1:])
     finally:
